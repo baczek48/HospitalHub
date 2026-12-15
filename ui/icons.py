@@ -236,9 +236,19 @@ def pixmap(name: str, color: str, size: int, widget=None,
 
 def set_icon(button, name: str, color: str, active: str | None = None,
              size: int = 16, themed: bool = True, on: str | None = None):
-    """Give a button (QPushButton/QToolButton) the icon; returns it."""
+    """Give a button (QPushButton/QToolButton) the icon; returns it.
+
+    A QPushButton with keyboard focus draws its icon in the Active mode – the
+    light "active" colour.  A mouse click used to give it that focus, so after
+    a click (Połącz, Stan bazy…) the icon stayed pale until something else was
+    clicked (2026-12-15).  Mouse clicks no longer take focus; Tab still does,
+    and then the light icon shows where the keyboard is."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QPushButton
     button.setIcon(icon(name, color, active, themed=themed, on=on))
     button.setIconSize(QSize(size, size))
+    if isinstance(button, QPushButton) and button.focusPolicy() == Qt.FocusPolicy.StrongFocus:
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
     return button
 
 
