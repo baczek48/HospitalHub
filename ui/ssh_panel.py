@@ -3472,6 +3472,26 @@ class _TransferWorker(QThread):
                 self.error.emit(str(e))
 
 
+class _ClickOutsideFilter(QObject):
+    """Application-wide: a mouse press anywhere outside `editor` calls
+    `on_outside` (inline rename keeps the typed name, like Explorer)."""
+
+    def __init__(self, editor, on_outside):
+        super().__init__(editor)
+        self._editor = editor
+        self._on_outside = on_outside
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            ed = self._editor
+            inside = isinstance(obj, QWidget) and (obj is ed or ed.isAncestorOf(obj))
+            # The field's own right-click menu is a popup outside it.
+            popup = isinstance(obj, QWidget) and isinstance(obj.window(), QMenu)
+            if not inside and not popup:
+                self._on_outside()
+        return False
+
+
 class _SimpleWorker(QThread):
     done      = pyqtSignal()
     error     = pyqtSignal(str)
@@ -5017,10 +5037,10 @@ class SftpPanel(QWidget):
                 idx.isValid() and self._table.selectionModel().isSelected(idx)
             )
             if self._rename_editor and not self._in_conflict_dialog:
-                # Click anywhere else inside the table viewport cancels the
-                # in-place rename — matches Explorer/Finder behaviour. Avoids
-                # the warning dialog firing as a side effect of clicking away.
-                self._close_rename_editor()
+                # Click anywhere else inside the table viewport keeps the new
+                # name, like Explorer (user 2026-12-08). Deferred one tick so
+                # a possible warning does not open inside the mouse event.
+                self._commit_rename_soon()
         if obj is self._rename_editor:
             if event.type() == QEvent.Type.KeyPress:
                 if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -5030,13 +5050,32 @@ class SftpPanel(QWidget):
                     self._close_rename_editor()
                     return True
             elif event.type() == QEvent.Type.FocusOut:
-                # Focus left the field (clicked outside, switched windows).
-                # Treat that as cancel — only Enter commits. The
-                # _in_conflict_dialog flag keeps us from closing the editor
-                # while the warning dialog is briefly stealing focus.
-                if not self._in_conflict_dialog:
-                    self._close_rename_editor()
+                # Focus left the field (clicked outside, Tab, switched
+                # windows): keep the typed name, like Explorer — only Escape
+                # cancels (user 2026-12-08). The field's own right-click menu
+                # takes focus too (PopupFocusReason) and must not commit. The
+                # _in_conflict_dialog flag keeps the warning dialog, which
+                # briefly steals focus, from committing again.
+                if (not self._in_conflict_dialog
+                        and event.reason() != Qt.FocusReason.PopupFocusReason):
+                    self._commit_rename_soon()
         return False
+
+    def _commit_rename_soon(self):
+        """Commit the inline rename on the next event-loop pass — once, even
+        when a click and the focus change that follows it both ask for it."""
+        ed = self._rename_editor
+        # Clicks on the name-conflict warning itself must not commit again.
+        if (ed is None or self._in_conflict_dialog
+                or getattr(self, '_rename_commit_pending', False)):
+            return
+        self._rename_commit_pending = True
+
+        def go():
+            self._rename_commit_pending = False
+            if self._rename_editor is ed and not self._in_conflict_dialog:
+                self._commit_rename()
+        QTimer.singleShot(0, go)
 
     def _on_item_clicked(self, item):
         row_item = self._table.item(item.row(), 0)
@@ -5085,6 +5124,11 @@ class SftpPanel(QWidget):
         ed.show()
         ed.setFocus()
         ed.installEventFilter(self)
+        # A click on a widget that takes no focus (toolbar button, label,
+        # empty panel area) would leave the field open — Explorer keeps the
+        # name on any click outside it.
+        self._rename_click_filter = _ClickOutsideFilter(ed, self._commit_rename_soon)
+        QApplication.instance().installEventFilter(self._rename_click_filter)
         hbar.setValue(h_pos)
         vbar.setValue(v_pos)
         self._rename_editor      = ed
@@ -5098,6 +5142,10 @@ class SftpPanel(QWidget):
             return
         new_name = ed.text().strip()
         item     = data['item']
+        try:
+            item.text()
+        except RuntimeError:
+            item = None     # the listing was rebuilt under the open field
         original = data['name']
         is_dir   = data['is_dir']
         size     = data['size']
@@ -5123,6 +5171,8 @@ class SftpPanel(QWidget):
             if not it or it is item:
                 continue
             ex_name, _, _ = it.data(Qt.ItemDataRole.UserRole)
+            if ex_name == original:
+                continue    # the renamed entry itself (row rebuilt)
             if ex_name == new_name:
                 conflict_found = True
                 break
@@ -5167,11 +5217,12 @@ class SftpPanel(QWidget):
         sort_was_on = self._table.isSortingEnabled()
         self._table.setSortingEnabled(False)
         self._close_rename_editor()
-        self._table.blockSignals(True)
-        item.setText(new_name)
-        item.setIcon(_icon_for_entry(new_name, is_dir))
-        item.setData(Qt.ItemDataRole.UserRole, (new_name, is_dir, size))
-        self._table.blockSignals(False)
+        if item is not None:
+            self._table.blockSignals(True)
+            item.setText(new_name)
+            item.setIcon(_icon_for_entry(new_name, is_dir))
+            item.setData(Qt.ItemDataRole.UserRole, (new_name, is_dir, size))
+            self._table.blockSignals(False)
         if sort_was_on:
             self._table.setSortingEnabled(True)
         hbar.setValue(h_pos)
@@ -5355,6 +5406,10 @@ class SftpPanel(QWidget):
         self._workers.append(w)
 
     def _close_rename_editor(self):
+        f = getattr(self, '_rename_click_filter', None)
+        if f is not None:
+            QApplication.instance().removeEventFilter(f)
+            self._rename_click_filter = None
         if self._rename_editor:
             self._rename_editor.hide()
             self._rename_editor.deleteLater()
@@ -5404,7 +5459,11 @@ class SftpPanel(QWidget):
                     if key == Qt.Key.Key_F2:
                         self._start_inline_rename(item)
                     else:
-                        self._delete(self._path.rstrip('/') + '/' + name, is_dir, name)
+                        many = self._selected_entries()
+                        if len(many) > 1:
+                            self._delete_many(many)
+                        else:
+                            self._delete(self._path.rstrip('/') + '/' + name, is_dir, name)
                     return True
         return False
 
@@ -5480,9 +5539,27 @@ class SftpPanel(QWidget):
         menu.addAction(icon("pencil", "#c9d1d9"), "Zmień nazwę",
                        lambda ri=row_item: self._start_inline_rename(ri))
         menu.addAction(icon("folder-plus", "#c9d1d9"), "Nowy folder", self._mkdir_dialog)
-        menu.addAction(icon("trash", "#f85149"), f"Usuń „{name}”",
-                       lambda: self._delete(remote, is_dir, name))
+        many = self._selected_entries()
+        if len(many) > 1 and any(n == name for n, _ in many):
+            menu.addAction(icon("trash", "#f85149"),
+                           f"Usuń zaznaczone ({len(many)})",
+                           lambda m=many: self._delete_many(m))
+        else:
+            menu.addAction(icon("trash", "#f85149"), f"Usuń „{name}”",
+                           lambda: self._delete(remote, is_dir, name))
         menu.exec(self._table.viewport().mapToGlobal(pos))
+
+    def _selected_entries(self) -> list[tuple[str, bool]]:
+        """(name, is_dir) of every selected row, in table order, without ".."."""
+        rows = sorted({i.row() for i in self._table.selectedItems()})
+        out = []
+        for r in rows:
+            it = self._table.item(r, 0)
+            data = it.data(Qt.ItemDataRole.UserRole) if it else None
+            if not data or data[0] == '..':
+                continue
+            out.append((data[0], bool(data[1])))
+        return out
 
     # ── Transfer ──────────────────────────────────────────────────────────
 
@@ -7305,6 +7382,211 @@ class SftpPanel(QWidget):
         w.start()
         self._workers.append(w)
 
+    def _delete_many(self, entries: list[tuple[str, bool]]):
+        """Delete several selected files/directories after ONE confirm.
+
+        Directories are counted first (same cap as a single delete), so the
+        confirm says how much really goes. Then everything is removed by one
+        worker; an entry that fails does not stop the others, and the
+        failures are listed at the end."""
+        if not entries or not self._ssh_client or self._sftp is None:
+            return
+        if len(entries) == 1:
+            n, d = entries[0]
+            self._delete(self._path.rstrip('/') + '/' + n, d, n)
+            return
+        base = self._path.rstrip('/')
+        items = [(base + '/' + n, d, n) for n, d in entries]
+        dirs = [it for it in items if it[1]]
+        ssh_client = self._ssh_client
+        lock = self._sftp_open_lock
+        cap = self._DELETE_COUNT_CAP
+        scan = {'files': 0, 'dirs': 0, 'capped': False, 'errors': []}
+
+        def do_scan():
+            if not dirs:
+                return
+            with lock:
+                sftp = ssh_client.open_sftp()
+            try:
+                for remote, _, name in dirs:
+                    left = cap - scan['files'] - scan['dirs']
+                    if left <= 0:
+                        scan['capped'] = True
+                        break
+                    r = _count_dir_with_cap(sftp.listdir_attr, remote, left)
+                    if r.get('error'):
+                        scan['errors'].append(f"{name}: {r['error']}")
+                        continue
+                    scan['files'] += r['files']
+                    scan['dirs'] += r['dirs']
+                    scan['capped'] = scan['capped'] or r['capped']
+            finally:
+                try:
+                    sftp.close()
+                except Exception:
+                    pass
+
+        def reset_progress():
+            self._progress.setRange(0, 100)
+            self._progress.setFormat("%p%")
+            self._progress.setVisible(False)
+
+        def after_scan():
+            reset_progress()
+            n_files = sum(1 for it in items if not it[1])
+            n_dirs = len(dirs)
+            what = []
+            if n_files:
+                what.append(_pl_pl(n_files, 'plik', 'pliki', 'plików'))
+            if n_dirs:
+                what.append(_pl_pl(n_dirs, 'katalog', 'katalogi', 'katalogów'))
+            names = [f"• {name}{'/' if d else ''}" for _, d, name in items[:12]]
+            if len(items) > 12:
+                names.append(f"… i {len(items) - 12} innych")
+            info = "\n".join(names)
+            if dirs:
+                f, dd = scan['files'], scan['dirs']
+                if scan['capped']:
+                    inside = (f"co najmniej {_pl_pl(f, 'plik', 'pliki', 'plików')} i "
+                              f"{_pl_pl(dd, 'podkatalog', 'podkatalogi', 'podkatalogów')} "
+                              f"(więcej niż {cap})")
+                elif f == 0 and dd == 0:
+                    inside = "katalogi są puste"
+                else:
+                    inside = (f"{_pl_pl(f, 'plik', 'pliki', 'plików')}, "
+                              f"{_pl_pl(dd, 'podkatalog', 'podkatalogi', 'podkatalogów')}")
+                info += f"\n\nZawartość katalogów: {inside}"
+            if scan['errors']:
+                info += "\n\nNie udało się odczytać: " + "; ".join(scan['errors'][:3])
+            info += "\n\nOperacja jest nieodwracalna."
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("Usuń zaznaczone")
+            box.setText(f"Czy na pewno usunąć z serwera {' i '.join(what)}?")
+            box.setInformativeText(info)
+            btn_yes = box.addButton(f"Usuń ({len(items)})",
+                                    QMessageBox.ButtonRole.DestructiveRole)
+            btn_no = box.addButton("Anuluj", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_no)
+            box.exec()
+            if box.clickedButton() is btn_yes:
+                self._run_delete_many(items)
+
+        def on_err(e):
+            reset_progress()
+            self.status_msg.emit(f"Liczenie zawartości: {e}", True)
+
+        if dirs:
+            self._progress.setFormat("Liczenie zawartości zaznaczonych katalogów")
+            self._progress.setRange(0, 0)
+            self._progress.setValue(0)
+            self._progress.setVisible(True)
+        w = _SimpleWorker(do_scan)
+        w.done.connect(after_scan)
+        w.error.connect(on_err)
+        w.start()
+        self._workers.append(w)
+
+    def _run_delete_many(self, items: list[tuple[str, bool, str]]):
+        """Delete (remote, is_dir, name) entries in one worker, continuing
+        past an entry that fails."""
+        sftp = self._sftp
+        worker_ref = [None]
+        failed: list[str] = []
+        removed = [0]
+
+        def collect(root):
+            files, dirs, stack = [], [], [root]
+            while stack:                    # iterative: deep trees, no recursion limit
+                p = stack.pop()
+                dirs.append(p)
+                for a in sftp.listdir_attr(p):
+                    sub = p.rstrip('/') + '/' + a.filename
+                    if stat.S_ISDIR(a.st_mode or 0):
+                        stack.append(sub)
+                    else:
+                        files.append(sub)
+            return files, dirs[::-1]        # children before parents
+
+        def do_delete():
+            plans = []
+            for remote, is_dir, name in items:
+                if worker_ref[0]._cancel:
+                    raise _CancelledError()
+                if not is_dir:
+                    plans.append((name, [remote], []))
+                    continue
+                try:
+                    files, dirs = collect(remote)
+                except Exception as e:
+                    failed.append(f"{name}: {e}")
+                    continue
+                plans.append((name, files, dirs))
+            total = max(1, sum(len(f) + len(d) for _, f, d in plans))
+            done = 0
+            for name, files, dirs in plans:
+                try:
+                    for f in files:
+                        if worker_ref[0]._cancel:
+                            raise _CancelledError()
+                        sftp.remove(f)
+                        done += 1
+                        worker_ref[0].progress.emit(int(done * 100 / total))
+                    for d in dirs:
+                        if worker_ref[0]._cancel:
+                            raise _CancelledError()
+                        sftp.rmdir(d)
+                        done += 1
+                        worker_ref[0].progress.emit(int(done * 100 / total))
+                    removed[0] += 1
+                except _CancelledError:
+                    raise
+                except Exception as e:
+                    failed.append(f"{name}: {e}")
+            worker_ref[0].progress.emit(100)
+
+        self._progress.setFormat(f"Usuwanie {len(items)} elementów  %p%")
+        self._progress.setRange(0, 100)
+        self._progress.setValue(0)
+        self._progress.setVisible(True)
+
+        w = _SimpleWorker(do_delete)
+        worker_ref[0] = w
+
+        def _hide():
+            self._progress.setRange(0, 100)
+            self._progress.setFormat("%p%")
+            self._progress.setVisible(False)
+
+        def _finish():
+            _hide()
+            self._list(self._path)
+            if failed:
+                self.status_msg.emit(
+                    f"Usunięto {removed[0]} z {len(items)}; nie udało się: "
+                    + "; ".join(failed[:3]) + (" …" if len(failed) > 3 else ""), True)
+            else:
+                self.status_msg.emit(f"Usunięto {removed[0]} elementów", False)
+
+        def _cancelled():
+            _hide()
+            self._list(self._path)
+            self.status_msg.emit(
+                f"Usuwanie przerwane — usunięto {removed[0]} z {len(items)}", True)
+
+        def _on_err(e):
+            _hide()
+            self._list(self._path)
+            self.status_msg.emit(f"Usuwanie: {e}", True)
+
+        w.progress.connect(self._progress.setValue)
+        w.done.connect(_finish)
+        w.cancelled.connect(_cancelled)
+        w.error.connect(_on_err)
+        w.start()
+        self._workers.append(w)
+
     def _run_delete(self, remote: str, is_dir: bool, name: str):
         """Actually perform the delete after the user confirmed."""
         sftp = self._sftp
@@ -8681,10 +8963,27 @@ class SshDialog(QDialog):
             "QPushButton::menu-indicator{width:0;}")
         self._btn_threads.clicked.connect(self._show_threads_menu)
 
+        # Stan bazy (2026-12-11): tylko gdy aktywna karta to maszyna oznaczona w opcjach jako bazodanowa
+        # (Machine.db_state) – inaczej przycisku nie ma (obserwatorium.py, ui/obserwatorium_dialog.py).
+        self._btn_dbstate = QPushButton("Stan bazy")
+        set_icon(self._btn_dbstate, "database", "#3fb950", size=14)
+        self._btn_dbstate.setToolTip(
+            "Zbiera stan bazy Oracle z maszyny tej karty — kopie RMAN, archivelogi, "
+            "FRA, przestrzenie tabel, dyski i prognozy — i wysyła go do panelu AMMS. "
+            "Tylko odczyt (stałe zapytania SELECT); terminal zostaje wolny.")
+        self._btn_dbstate.setStyleSheet(
+            "QPushButton{background:#0d1f0d;color:#3fb950;"
+            "border:1px solid #1b3d1b;border-radius:6px;padding:4px 12px;"
+            "font-size:11px;}"
+            "QPushButton:hover{background:#152b15;border-color:#2d5a2d;}")
+        self._btn_dbstate.clicked.connect(lambda _=False: self._collect_db_state())
+        self._btn_dbstate.setVisible(False)
+
         tb.addWidget(self._btn_multiexec)
         tb.addWidget(btn_new)
         tb.addWidget(self._btn_claude)
         tb.addWidget(self._btn_threads)
+        tb.addWidget(self._btn_dbstate)
         tb.addStretch()
         tlay.addLayout(tb)
 
@@ -8978,6 +9277,7 @@ class SshDialog(QDialog):
     def changeEvent(self, event):
         if event.type() == event.Type.ActivationChange and self.isActiveWindow():
             self._activated_seq = next(SshDialog._activations)
+            self._update_dbstate_button()   # flaga „Stan bazy” mogła się zmienić w opcjach maszyny
         if event.type() == event.Type.WindowStateChange:
             old_state = event.oldState()
             new_state = self.windowState()
@@ -9068,6 +9368,11 @@ class SshDialog(QDialog):
             self._tab_widget.addTab(pane, label)
             self._tab_widget.setCurrentIndex(self._tab_widget.count() - 1)
 
+        pending = getattr(self, "_pending_db_state", None)
+        if pending and machine is not None and getattr(machine, "id", None) == pending:
+            self._pending_db_state = None
+            self._collect_when_connected(session)
+        self._update_dbstate_button()
         QTimer.singleShot(150, term.setFocus)
 
     # ── RDP tabs (2026-11-13) ─────────────────────────────────────────────
@@ -9273,6 +9578,7 @@ class SshDialog(QDialog):
             self._update_window_title()
         except (AttributeError, RuntimeError):
             pass
+        self._update_dbstate_button()
         # Clear unread highlight on the tab we're entering (regardless of mode).
         if 0 <= idx < len(self._sessions):
             s_new = self._sessions[idx]
@@ -9445,6 +9751,107 @@ class SshDialog(QDialog):
         if pane is None or splitter is None or not pane.isVisible():
             return None
         return pane.mapTo(splitter, QPoint(0, 0)).y()
+
+    def _machine_has_db_state(self, machine) -> bool:
+        """Flaga z vaulta (aktualna także po edycji maszyny przy otwartym oknie)."""
+        if machine is None or getattr(machine, "connection_type", "SSH") != "SSH":
+            return False
+        for m in (getattr(self._hospital, "machines", None) or []):
+            if m.id == getattr(machine, "id", None):
+                return bool(getattr(m, "db_state", False))
+        return bool(getattr(machine, "db_state", False))
+
+    def _update_dbstate_button(self) -> None:
+        btn = getattr(self, "_btn_dbstate", None)
+        if btn is None:
+            return
+        s = None if self._multiexec else self._current_session()
+        btn.setVisible(s is not None and not s.is_rdp and self._machine_has_db_state(s.machine))
+
+    def collect_db_state_for(self, machine, opened: bool = False) -> None:
+        """Przycisk „Stan bazy” z okna szpitala (2026-12-11): karta tej maszyny – istniejąca albo nowa – i
+        zbieranie zaraz po połączeniu. ``opened``: okno właśnie powstało z tą maszyną (pierwsza karta
+        dopiero się tworzy)."""
+        if opened and not self._sessions:
+            self._pending_db_state = machine.id
+            return
+        mine = [s for s in self._sessions
+                if not s.is_rdp and s.machine is not None and getattr(s.machine, "id", None) == machine.id]
+        if not mine:
+            self._pending_db_state = machine.id
+            self.open_machine(machine)
+            return
+        s = mine[-1]
+        if self.isMinimized():
+            self.showMaximized() if self._was_maximized else self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not self._multiexec:
+            self._tab_widget.setCurrentIndex(self._sessions.index(s))
+        self._collect_when_connected(s)
+
+    def _collect_when_connected(self, s) -> None:
+        client = getattr(s.worker, "_client", None)
+        transport = client.get_transport() if client is not None else None
+        if transport is not None and transport.is_active():
+            self._collect_db_state(s)
+            return
+        worker = s.worker
+
+        def once(*_a):
+            try:
+                worker.connected.disconnect(once)
+            except (TypeError, RuntimeError):
+                pass
+            # chwila na ustabilizowanie sesji (PTY, SFTP startują na tym samym sygnale)
+            QTimer.singleShot(400, lambda: self._collect_db_state(s) if s in self._sessions else None)
+        worker.connected.connect(once)
+
+    def _collect_db_state(self, s=None) -> None:
+        """„Stan bazy”: okno zbierania dla karty SSH (jedno na kartę)."""
+        s = s if s is not None else self._current_session()
+        if s is None or s.is_rdp:
+            QMessageBox.information(
+                self, "Stan bazy",
+                "Stan bazy zbiera się z jednej karty SSH — wyłącz Multi-exec."
+                if self._multiexec else "Otwórz kartę SSH maszyny bazodanowej.")
+            return
+        client = getattr(s.worker, "_client", None)
+        transport = client.get_transport() if client is not None else None
+        if transport is None or not transport.is_active():
+            QMessageBox.information(self, "Stan bazy",
+                                    "Ta karta nie jest połączona — poczekaj na połączenie "
+                                    "albo połącz ponownie.")
+            return
+        dialogs = getattr(self, "_obs_dialogs", None)
+        if dialogs is None:
+            dialogs = self._obs_dialogs = {}
+        old = dialogs.get(id(s))
+        if old is not None:
+            try:
+                old.showNormal()
+                old.raise_()
+                old.activateWindow()
+                return
+            except RuntimeError:          # closed and deleted
+                dialogs.pop(id(s), None)
+        hospital = (getattr(self._hospital, "name", "") or "").strip()
+        if not hospital:
+            hospital, ok = QInputDialog.getText(self, "Stan bazy",
+                                                "Nazwa placówki (tak zobaczysz ją w panelu):")
+            hospital = hospital.strip()
+            if not ok or not hospital:
+                return
+        m = s.machine
+        from ui.obserwatorium_dialog import ObsDialog
+        dlg = ObsDialog(self, client, hospital,
+                        (m.name if m is not None and m.name else s.label),
+                        (m.ip if m is not None and m.ip else getattr(s.worker, "_host", "")),
+                        getattr(s.worker, "_user", ""))
+        dialogs[id(s)] = dlg
+        dlg.destroyed.connect(lambda *_a, k=id(s): dialogs.pop(k, None))
+        dlg.show()
+        dlg.start()
 
     def _current_session(self):
         """The tab on screen, or None (no tab, or Multi-exec)."""
@@ -9702,6 +10109,7 @@ class SshDialog(QDialog):
 
     def _toggle_multiexec(self, active: bool):
         self._multiexec = active
+        self._update_dbstate_button()
         for s in self._sessions:
             s.pane.set_multiexec_header(active)
         if active:

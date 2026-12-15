@@ -243,6 +243,7 @@ _MACHINES_STRETCH_COL = 2   # Opis
 _MACHINES_AKCJE_COL = 3
 _MACHINES_DEFAULTS = [120, 140, 180]   # widths for cols 0,1 (col 2 stretches)
 _MACHINES_AKCJE_WIDTH = 204    # the buttons, packed (R2: was 322, spread)
+_DB_STATE_BTN_EXTRA = 31       # „Stan bazy” (2026-12-11): 28 px przycisku + odstęp, tylko gdy jest oznaczona maszyna
 
 _DB_STRETCH_COL = 4         # Notatka (ostatnia kolumna danych, jak Opis w maszynach)
 _DB_AKCJE_COL = 5
@@ -391,6 +392,11 @@ def _fit_table_columns(table) -> None:
                 table.setColumnWidth(col, w)
     finally:
         table._fitting = False
+
+
+def _has_db_state(machine) -> bool:
+    """Maszyna z przyciskiem „Stan bazy” (2026-12-11): oznaczona w jej opcjach i łączona przez SSH."""
+    return bool(getattr(machine, "db_state", False)) and getattr(machine, "connection_type", "SSH") == "SSH"
 
 
 def _setup_table_columns(
@@ -1110,6 +1116,11 @@ class DetailPanel(QWidget):
             "Maszyny tego szpitala są ukryte — odblokuj tryb admina." if hidden
             else "Brak maszyn — dodaj pierwszą przyciskiem „+ Dodaj maszynę”.")
         self._machines_table.viewport().update()
+        # kolumna Akcje szersza tylko wtedy, gdy któraś maszyna ma przycisk „Stan bazy”
+        extra = _DB_STATE_BTN_EXTRA if any(_has_db_state(m) for m in visible) else 0
+        if self._machines_table.columnWidth(_MACHINES_AKCJE_COL) != _MACHINES_AKCJE_WIDTH + extra:
+            self._machines_table.setColumnWidth(_MACHINES_AKCJE_COL, _MACHINES_AKCJE_WIDTH + extra)
+            _fit_table_columns(self._machines_table)
         for i, machine in enumerate(visible):
             self._machines_table.insertRow(i)
 
@@ -1302,6 +1313,21 @@ class DetailPanel(QWidget):
             )
             btn_connect.clicked.connect(lambda _, m=machine: self._open_ssh(m))
         row.addWidget(btn_connect)
+
+        if _has_db_state(machine):
+            btn_db = QPushButton()
+            btn_db.setObjectName("dbStateButton")
+            set_icon(btn_db, "database", "#3fb950", active="#ffffff", size=14)
+            btn_db.setFixedSize(28, 28)
+            btn_db.setToolTip("Stan bazy — połącz i zbierz stan bazy Oracle (kopie RMAN, archivelogi, "
+                              "FRA, przestrzenie, dyski), wyślij do panelu AMMS. Tylko odczyt.")
+            btn_db.setStyleSheet(
+                "QPushButton { background: #0d1f0d; color: #3fb950; border: 1px solid #1b3d1b;"
+                " border-radius: 4px; padding: 0; }"
+                "QPushButton:hover { background: #2d5a2d; border-color: #3fb950; }"
+            )
+            btn_db.clicked.connect(lambda _, m=machine: self._collect_db_state(m))
+            row.addWidget(btn_db)
 
         btn_edit = QPushButton()
         set_icon(btn_edit, "gear", "#6e9a6e", active="#8ae234", size=15)
@@ -1501,6 +1527,19 @@ class DetailPanel(QWidget):
             dlg.showMaximized()
         else:
             dlg.show()
+
+    def _collect_db_state(self, machine: models.Machine) -> None:
+        """„Stan bazy” z okna szpitala (2026-12-11): karta SSH tej maszyny (istniejąca albo nowa)
+        i zbieranie zaraz po połączeniu."""
+        dlg = SshDialog.window_for(self.window(), self.current_hospital)
+        if dlg is None:
+            self._open_ssh(machine)
+            dlg = SshDialog.window_for(self.window(), self.current_hospital)
+            if dlg is None:
+                return
+            dlg.collect_db_state_for(machine, opened=True)
+        else:
+            dlg.collect_db_state_for(machine)
 
     def _open_rdp(self, machine: models.Machine, in_terminal: bool | None = None):
         """RDP where the owner chose (2026-11-13): a tab of the hospital's

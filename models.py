@@ -24,6 +24,9 @@ class Machine:
     rdp_drives: List[str] = field(default_factory=list)  # e.g. ["C:", "D:"]
     www_url: str = ""              # URL for WWW connections (e.g. PAM portal)
     admin_only: bool = False
+    # „Stan bazy” (2026-12-11): maszyna bazodanowa Oracle – przycisk zbierania stanu bazy do panelu AMMS
+    # w głównym oknie i na pasku okna terminala (obserwatorium.py).
+    db_state: bool = False
 
 
 @dataclass
@@ -173,6 +176,7 @@ def _machine_to_dict(m: Machine) -> dict:
         "rdp_drives": m.rdp_drives,
         "www_url": m.www_url,
         "admin_only": m.admin_only,
+        "db_state": m.db_state,
         "credentials": [
             {"id": c.id, "login": c.login, "password": c.password,
              "note": c.note, "admin_only": c.admin_only}
@@ -224,6 +228,7 @@ def _machine_from_dict(d: dict) -> Machine:
         rdp_drives=d.get("rdp_drives", []),
         www_url=d.get("www_url", ""),
         admin_only=d.get("admin_only", False),
+        db_state=bool(d.get("db_state", False)),
         credentials=[
             Credential(
                 id=c.get("id", str(uuid.uuid4())),

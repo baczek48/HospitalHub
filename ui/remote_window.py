@@ -116,8 +116,12 @@ class RemoteWindow(SshDialog):
         self._env_panel.data_changed.connect(self._save)
         self._env_panel.hospital_changed.connect(self._on_hospital_changed)
         self._env_panel.admin_clicked.connect(self._toggle_admin)
+        self._env_panel.db_state_machine.connect(lambda m: self.collect_db_state_for(m))
         self._env_panel.notice.connect(self._notice)
         self._setup_menu()
+        from config import load_remote_tabs
+        for key, shown in load_remote_tabs().items():
+            self._show_tab(key, shown)
         self._update_window_title()
 
     # ── SshDialog hooks ───────────────────────────────────────────────────
@@ -455,11 +459,43 @@ class RemoteWindow(SshDialog):
             group.addAction(act)
         group.triggered.connect(lambda a: self._choose_theme(a.data()))
 
+        # 2026-12-08 (owner): the "Aktualizacja AMMS" and "SI" tabs can be
+        # hidden on a machine where they are not used.
+        from config import load_remote_tabs
+        shown = load_remote_tabs()
+        settings = bar.addMenu("Ustawienia")
+        settings.addSection("Widoczne karty")
+        self._tab_actions = {}
+        for key, label in (("upgrade", "Aktualizacja AMMS"), ("si", "SI")):
+            act = settings.addAction(f"Karta „{label}”")
+            act.setCheckable(True)
+            act.setChecked(shown[key])
+            act.toggled.connect(lambda on, k=key: self._set_tab_shown(k, on))
+            self._tab_actions[key] = act
+
         # 2026-11-24: version, author, release date, folders.
         from ui.about_dialog import add_info_menu
         add_info_menu(bar, self, "Portable", own_vault=lambda: self._vault_path)
         self.layout().setMenuBar(bar)
         self._menu_bar = bar
+
+    def _tab_widget_of(self, key: str):
+        return {"upgrade": self._upgrade_panel, "si": self._si_panel}.get(key)
+
+    def _show_tab(self, key: str, shown: bool) -> None:
+        w = self._tab_widget_of(key)
+        tabs = self._left_tabs
+        at = tabs.indexOf(w) if w is not None else -1
+        if at < 0:
+            return
+        if not shown and tabs.currentIndex() == at:
+            tabs.setCurrentWidget(self._env_panel)
+        tabs.setTabVisible(at, shown)
+
+    def _set_tab_shown(self, key: str, shown: bool) -> None:
+        from config import save_remote_tab
+        save_remote_tab(key, shown)
+        self._show_tab(key, shown)
 
     def _choose_theme(self, tid: str) -> None:
         from config import load_theme, save_theme

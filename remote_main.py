@@ -140,6 +140,7 @@ def main():
     # Before anything reads the settings or writes crash.log: both follow
     # HH_DATA_DIR (config.app_data_dir, main._crash_log_path).
     os.environ.setdefault("HH_DATA_DIR", data_dir(PROGRAM_DIR))
+    os.environ["HH_PORTABLE"] = "1"          # „Stan bazy”: plik zamiast panelu (obserwatorium.portable)
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)

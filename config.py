@@ -324,6 +324,28 @@ def save_hospital_sort_order(order: str) -> None:
 _THEMES = ("dark", "light", "navy", "mint")
 
 
+#: Portable tabs that can be hidden (owner, 2026-12-08): key → shown by default.
+REMOTE_TABS = {"upgrade": True, "si": True}
+
+
+def load_remote_tabs() -> dict:
+    """Which optional Portable tabs are shown: {"upgrade": bool, "si": bool}."""
+    raw = _load_all().get("remote_tabs")
+    raw = raw if isinstance(raw, dict) else {}
+    return {k: bool(raw.get(k, v)) for k, v in REMOTE_TABS.items()}
+
+
+def save_remote_tab(key: str, shown: bool) -> None:
+    if key not in REMOTE_TABS:
+        return
+    data = _load_all()
+    tabs = data.get("remote_tabs")
+    tabs = dict(tabs) if isinstance(tabs, dict) else {}
+    tabs[key] = bool(shown)
+    data["remote_tabs"] = tabs
+    _save_all(data)
+
+
 def load_theme() -> str:
     """Returns the UI theme: 'dark' (default), 'light', 'navy' or 'mint'."""
     theme = _load_all().get("theme", "dark")
@@ -347,4 +369,34 @@ def load_personal_vpn_vault() -> str | None:
 def save_personal_vpn_vault(path: str) -> None:
     data = _load_all()
     data["personal_vpn_vault"] = path
+    _save_all(data)
+
+
+def load_obs_panel() -> dict:
+    """Panel AMMS, do którego przycisk „Stan bazy” w oknie SSH wysyła stan bazy
+    (2026-12-10, obserwatorium.py): adres i klucz HospitalHub z ustawień panelu."""
+    d = _load_all().get("obs_panel")
+    d = d if isinstance(d, dict) else {}
+    return {"url": str(d.get("url") or ""), "key": str(d.get("key") or "")}
+
+
+def load_obs_dbs(machine: str) -> dict:
+    """Bazy zaznaczone przy „Zbierz dane” na danej maszynie (login@adres): {"chosen": [...], "known": [...]}.
+    Baza spoza "known" (nowa na maszynie) jest domyślnie zaznaczona."""
+    d = (_load_all().get("obs_dbs") or {}).get(machine)
+    d = d if isinstance(d, dict) else {}
+    return {"chosen": [str(x) for x in d.get("chosen") or []], "known": [str(x) for x in d.get("known") or []]}
+
+
+def save_obs_dbs(machine: str, chosen: list, known: list) -> None:
+    data = _load_all()
+    all_dbs = data.get("obs_dbs") if isinstance(data.get("obs_dbs"), dict) else {}
+    all_dbs[machine] = {"chosen": list(chosen), "known": list(known)}
+    data["obs_dbs"] = all_dbs
+    _save_all(data)
+
+
+def save_obs_panel(url: str, key: str) -> None:
+    data = _load_all()
+    data["obs_panel"] = {"url": url or "", "key": key or ""}
     _save_all(data)

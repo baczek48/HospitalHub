@@ -14,6 +14,13 @@ Po połączeniu SSH lewy panel pokazuje "Pliki" (SFTP) tej sesji.
 Dwuklik / Enter = połącz, prawy klik = loginy, edycja, usuwanie.
 Każda zmiana zapisuje się od razu do pliku .vault.
 
+Stan bazy (maszyna oznaczona w vaulcie jako bazodanowa Oracle): prawy klik
+-> "Stan bazy -> plik dla panelu AMMS" albo przycisk "Stan bazy" w terminalu.
+Wynik trafia do pliku dane\obserwatorium\do_przeniesienia\*.json.
+"Kopiuj plik" i wklej go w Eksploratorze na swoim komputerze (pulpit zdalny
+przenosi pliki przez schowek), potem w HospitalHub:
+Plik -> Wyślij stan bazy z pliku do panelu AMMS...
+
 Ustawienia i crash.log: folder "dane" obok programu
 (gdy folder jest tylko do odczytu: %APPDATA%\HospitalHubRemote).
 Usunięcie programu = skasowanie folderu.

@@ -59,3 +59,6 @@ third_party/
 _build_info.py
 # Instrukcja aktualizacji szpitala (2026-11-26) — adresy wewnętrzne, nigdy do repo
 upgrade_instrukcja.txt
+
+# Program HH Obserwatorium do „Stan bazy” (2026-12-10) – plik z builda innego repo, kopiowany przed buildem
+third_party/obserwator/

@@ -228,6 +228,7 @@ class RemoteMachinesPanel(QWidget):
 
     open_machine = pyqtSignal(object)               # SSH, first visible login
     open_machine_cred = pyqtSignal(object, object)  # SSH as this login
+    db_state_machine = pyqtSignal(object)           # „Stan bazy” – zbierz do pliku dla panelu AMMS
     data_changed = pyqtSignal()                     # an edit: save the vault
     hospital_changed = pyqtSignal(object)           # another hospital chosen
     admin_clicked = pyqtSignal()
@@ -727,6 +728,9 @@ class RemoteMachinesPanel(QWidget):
         if kind == "machine" and item.ip:
             menu.addAction(icon("copy", "#c9d1d9"), "Kopiuj IP",
                            lambda: _clipboard_copy(item.ip))
+        if kind == "machine" and ctype == "SSH" and getattr(item, "db_state", False):
+            menu.addAction(icon("database", "#3fb950"), "Stan bazy → plik dla panelu AMMS",
+                           lambda: self.db_state_machine.emit(item))
         menu.addSeparator()
         if kind == "machine":
             menu.addAction(icon("gear", "#c9d1d9"), "Edytuj maszynę…",

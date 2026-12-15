@@ -262,6 +262,10 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([230, 820])
 
+    def _send_db_state_files(self):
+        from ui.obserwatorium_dialog import send_files_to_panel
+        send_files_to_panel(self)
+
     def _setup_menu(self):
         menu = self.menuBar()
 
@@ -316,6 +320,14 @@ class MainWindow(QMainWindow):
         act_rdp_tab.toggled.connect(save_rdp_in_terminal)
 
         file_menu.addSeparator()
+
+        if self._vault_type != "vpn":
+            # 2026-12-15: plik stanu bazy z HospitalHub Portable (zdalna maszyna nie widzi panelu na tym komputerze)
+            act_obs_file = file_menu.addAction("Wyślij stan bazy z pliku do panelu AMMS…")
+            act_obs_file.setToolTip("Plik z HospitalHub Portable (Stan bazy) albo z programu "
+                                    "HH Obserwatorium uruchomionego na maszynie")
+            act_obs_file.triggered.connect(self._send_db_state_files)
+            file_menu.addSeparator()
 
         act_close = file_menu.addAction("Zamknij okno")
         act_close.triggered.connect(self._close_to_tray)

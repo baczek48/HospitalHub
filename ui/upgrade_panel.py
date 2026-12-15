@@ -24,13 +24,13 @@ from __future__ import annotations
 import sys
 import time
 
-from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QMimeData, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
-    QDesktopServices, QFont, QKeySequence, QShortcut, QTextCharFormat,
+    QDesktopServices, QDrag, QFont, QKeySequence, QShortcut, QTextCharFormat,
     QTextCursor, QTextDocument,
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QScrollArea,
     QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
@@ -118,6 +118,85 @@ def _esc(text: str) -> str:
 
 
 # ── Dialogs ──────────────────────────────────────────────────────────────
+
+class _CommandButton(QPushButton):
+    """A command of a group: a click runs it, dragging it onto another
+    command of the same group swaps the two (owner, 2026-12-08)."""
+
+    MIME = "application/x-hh-upgrade-command"
+
+    def __init__(self, text: str, group_id: str, command_id: str, on_swap):
+        super().__init__(text)
+        self._gid, self._cid = group_id, command_id
+        self._on_swap = on_swap
+        self._press = None
+        self._qss = ""
+        self.setAcceptDrops(True)
+
+    def setStyleSheet(self, qss: str) -> None:      # noqa: N802 (Qt name)
+        self._qss = qss
+        super().setStyleSheet(qss)
+
+    def _hint(self, on: bool) -> None:
+        extra = ("QPushButton { border:2px dashed #58a6ff; }" if on else "")
+        super().setStyleSheet(self._qss + extra)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._press = e.position().toPoint()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if (self._press is not None
+                and e.buttons() & Qt.MouseButton.LeftButton
+                and (e.position().toPoint() - self._press).manhattanLength()
+                >= QApplication.startDragDistance()):
+            self._press = None
+            self.setDown(False)             # the release ends the drag, not a click
+            mime = QMimeData()
+            mime.setData(self.MIME, f"{self._gid}\n{self._cid}".encode())
+            drag = QDrag(self)
+            drag.setMimeData(mime)
+            drag.setPixmap(self.grab())
+            drag.setHotSpot(e.position().toPoint())
+            drag.exec(Qt.DropAction.MoveAction)
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._press = None
+        super().mouseReleaseEvent(e)
+
+    def _source(self, e):
+        md = e.mimeData()
+        if not md.hasFormat(self.MIME):
+            return None
+        gid, _, cid = bytes(md.data(self.MIME)).decode().partition("\n")
+        if gid != self._gid or cid == self._cid:
+            return None
+        return cid
+
+    def dragEnterEvent(self, e):
+        if self._source(e) is not None:
+            e.acceptProposedAction()
+            self._hint(True)
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):
+        self._hint(False)
+        super().dragLeaveEvent(e)
+
+    def dropEvent(self, e):
+        self._hint(False)
+        cid = self._source(e)
+        if cid is None:
+            e.ignore()
+            return
+        e.acceptProposedAction()
+        # The panel is rebuilt by the swap — not from inside this event.
+        QTimer.singleShot(0, lambda a=cid, b=self._cid: self._on_swap(a, b))
+
 
 class CommandDialog(QDialog):
     """Edit one command button."""
@@ -985,6 +1064,12 @@ class UpgradePanel(QWidget):
         menu.addAction("Dodaj komendę…", lambda gg=g: self._add_command(gg))
         menu.addAction("Nazwa i proces usługi…", lambda gg=g: self._edit_group(gg))
         menu.addSeparator()
+        groups = self._plan["groups"]
+        a = menu.addAction("Przesuń grupę wyżej", lambda gg=g: self._move_group(gg, -1))
+        a.setEnabled(groups.index(g) > 0)
+        a = menu.addAction("Przesuń grupę niżej", lambda gg=g: self._move_group(gg, 1))
+        a.setEnabled(groups.index(g) < len(groups) - 1)
+        menu.addSeparator()
         menu.addAction("Usuń grupę", lambda gg=g: self._delete_group(gg))
         more.setMenu(menu)
         head.addWidget(more)
@@ -1005,10 +1090,13 @@ class UpgradePanel(QWidget):
         grid.setSpacing(4)
         cmds = g.get("commands", [])
         for i, c in enumerate(cmds):
-            b = _shrinkable(QPushButton(c["label"]))
+            b = _shrinkable(_CommandButton(
+                c["label"], g["id"], c["id"],
+                lambda a, bb, gg=g: self._swap_commands(gg, a, bb)))
             b.setStyleSheet(_CMD_DANGER_QSS if c.get("confirm") else _CMD_QSS)
             b.setToolTip(_esc(c["text"]).replace("\n", "<br>")
-                         + "<br><i>prawy klik — edycja</i>")
+                         + "<br><i>prawy klik — edycja; przeciągnij na inny "
+                           "przycisk — zamiana miejsc</i>")
             b.setEnabled(bool(ms))
             b.clicked.connect(lambda _c=False, gg=g, cc=c:
                               self.run_requested.emit(gg, cc, self.machines_of(gg)))
@@ -1142,6 +1230,26 @@ class UpgradePanel(QWidget):
         self._plan["groups"].append({"id": up.new_id(), "name": name.strip(),
                                      "process": "", "machines": [],
                                      "commands": []})
+        self._commit()
+
+    def _move_group(self, g: dict, step: int) -> None:
+        groups = self._plan["groups"]
+        i = groups.index(g)
+        j = i + step
+        if 0 <= j < len(groups):
+            groups[i], groups[j] = groups[j], groups[i]
+            self._commit()
+
+    def _swap_commands(self, g: dict, a_id: str, b_id: str) -> None:
+        """Swap two commands of a group (dragging one onto the other)."""
+        if g not in self._plan["groups"]:
+            return
+        cmds = g["commands"]
+        ids = [c["id"] for c in cmds]
+        if a_id not in ids or b_id not in ids or a_id == b_id:
+            return
+        i, j = ids.index(a_id), ids.index(b_id)
+        cmds[i], cmds[j] = cmds[j], cmds[i]
         self._commit()
 
     def _delete_group(self, g: dict) -> None:

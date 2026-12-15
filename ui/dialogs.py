@@ -267,6 +267,15 @@ class MachineDialog(_DiscardGuard, FormStyled, QDialog):
         self._type_combo.currentTextChanged.connect(self._on_type_changed)
         self._form.addRow("Typ połączenia:", self._type_combo)
 
+        # „Stan bazy” (2026-12-11) — tylko SSH: przycisk zbierania stanu bazy Oracle do panelu AMMS
+        self._db_state_cb = QCheckBox("Maszyna bazodanowa Oracle — przycisk „Stan bazy”")
+        self._db_state_cb.setChecked(bool(getattr(self._machine, "db_state", False)))
+        self._db_state_cb.setToolTip(
+            "Przy tej maszynie (w oknie szpitala i na pasku okna terminala) pojawi się przycisk "
+            "„Stan bazy”: zbiera kopie RMAN, archivelogi, FRA, przestrzenie i dyski (tylko odczyt) "
+            "i wysyła do panelu AMMS.")
+        self._form.addRow("", self._db_state_cb)
+
         # WWW URL — visible only when WWW is selected
         self._www_url_edit = QLineEdit(self._machine.www_url or "")
         self._www_url_edit.setPlaceholderText("https://pam.example.com/session/123")
@@ -419,6 +428,7 @@ class MachineDialog(_DiscardGuard, FormStyled, QDialog):
         lbl_www = self._form.labelForField(self._www_url_edit)
         if lbl_www:
             lbl_www.setVisible(is_www)
+        self._db_state_cb.setVisible(not is_rdp and not is_www)
 
     @staticmethod
     def _detect_drives() -> list[str]:
@@ -452,6 +462,8 @@ class MachineDialog(_DiscardGuard, FormStyled, QDialog):
         self._machine.rdp_port = self._rdp_port_edit.text().strip() or "3389"
         self._machine.rdp_drives = [cb.text() for cb in self._drive_checkboxes if cb.isChecked()]
         self._machine.www_url = self._www_url_edit.text().strip()
+        self._machine.db_state = (self._db_state_cb.isChecked()
+                                  and self._machine.connection_type == "SSH")
         if self._admin_mode:
             self._machine.admin_only = self._admin_cb.isChecked()
         self.accept()

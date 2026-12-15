@@ -93,7 +93,8 @@ def default_plan() -> dict:
                       confirm=True, requires_stopped=True),
                  _cmd("Start + log",
                       "systemctl start tomcat; tail -f "
-                      "/u01/integrationPlatform/apache-tomcat/logs/catalina.out"),
+                      "/u01/integrationPlatform/apache-tomcat/logs/catalina.out",
+                      confirm=True),
              ]},
             {"id": new_id(), "name": "Zdarzenia medyczne (Tomcat + docker)",
              "process": "java.*integrationPlatform", "machines": [],
@@ -112,11 +113,12 @@ def default_plan() -> dict:
                       "/u01/PIupgrade.xml\n"
                       "chmod 777 /u01/integrationPlatform/ -R",
                       confirm=True, requires_stopped=True),
-                 _cmd("Start + docker up",
-                      "systemctl start tomcat\n"
+                 # Two buttons, docker first (owner's layout, 2026-12-08).
+                 _cmd("Start docker",
                       "cd /u01/start_docker\n"
                       "docker compose pull\n"
-                      "docker compose up -d"),
+                      "docker compose up -d", confirm=True),
+                 _cmd("Start tomcat", "systemctl start tomcat", confirm=True),
              ]},
             {"id": new_id(), "name": "Balancer",
              "process": "", "machines": [],

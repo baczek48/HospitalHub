@@ -135,3 +135,122 @@ def test_a_queued_transfer_never_runs_on_another_connection(sp, world, dlg, tmp_
     assert errors and "przełączono" in errors[0]
     assert not (tmp_path / "f2.log").exists()
     p.switch_sftp(a_sftp, a_client, "/")
+
+
+# ── 2026-12-08: rename keeps the name on a click outside; bulk delete ──────
+
+def _goto(p, path):
+    end = time.monotonic() + 5
+    while time.monotonic() < end and (p._path != path or p._listing_active):
+        if not p._listing_active and p._path != path:
+            p._list(path)
+        pump(50)
+
+
+def _row(p, name):
+    return next(p._table.item(r, 0) for r in range(p._table.rowCount())
+                if p._table.item(r, 0) and p._table.item(r, 0).data(0x0100)[0] == name)
+
+
+def _wait_for(cond, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not cond():
+        pump(50)
+    return cond()
+
+
+def test_rename_is_kept_when_focus_leaves_the_field(sp, world, dlg):
+    srv, root, warnings = world
+    p = dlg._sftp_panel
+    _goto(p, "/etc")
+    p._start_inline_rename(_row(p, "app.conf"))
+    p._rename_editor.setText("app2.conf")
+    p._table.setFocus()                       # e.g. a click in the table / Tab
+    assert _wait_for(lambda: (root / "etc" / "app2.conf").exists())
+    assert not (root / "etc" / "app.conf").exists()
+    assert p._rename_editor is None and warnings == []
+
+
+def test_rename_is_kept_on_a_click_on_a_widget_without_focus(sp, world, dlg):
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+    srv, root, warnings = world
+    p = dlg._sftp_panel
+    _goto(p, "/etc")
+    p._start_inline_rename(_row(p, "app.conf"))
+    p._rename_editor.setText("clicked.conf")
+    target = p._path_lbl                       # a label: takes no focus
+    ev = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(2, 2), QPointF(2, 2),
+                     Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, ev)
+    assert _wait_for(lambda: (root / "etc" / "clicked.conf").exists())
+
+
+def test_escape_still_cancels_the_rename(sp, world, dlg):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
+    srv, root, warnings = world
+    p = dlg._sftp_panel
+    _goto(p, "/etc")
+    p._start_inline_rename(_row(p, "app.conf"))
+    ed = p._rename_editor
+    ed.setText("nope.conf")
+    QApplication.sendEvent(ed, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape,
+                                         Qt.KeyboardModifier.NoModifier))
+    p._table.setFocus()
+    pump(400)
+    assert (root / "etc" / "app.conf").exists() and not (root / "etc" / "nope.conf").exists()
+    assert p._rename_editor is None
+
+
+def test_delete_removes_every_selected_entry_after_one_confirm(sp, world, dlg,
+                                                               monkeypatch):
+    from PyQt6.QtCore import QItemSelectionModel
+    srv, root, warnings = world
+    bulk = root / "bulk"
+    (bulk / "d1" / "sub").mkdir(parents=True)
+    (bulk / "d1" / "sub" / "x.txt").write_bytes(b"x")
+    (bulk / "d1" / "y.txt").write_bytes(b"y")
+    for n in ("a.txt", "b.txt", "keep.txt"):
+        (bulk / n).write_bytes(b"z")
+    p = dlg._sftp_panel
+    _goto(p, "/bulk")
+    p._table.clearSelection()
+    sm = p._table.selectionModel()
+    for n in ("a.txt", "b.txt", "d1"):
+        sm.select(p._table.indexFromItem(_row(p, n)),
+                  QItemSelectionModel.SelectionFlag.Select
+                  | QItemSelectionModel.SelectionFlag.Rows)
+    assert sorted(n for n, _ in p._selected_entries()) == ["a.txt", "b.txt", "d1"]
+    asked = []
+
+    def fake_exec(box):
+        asked.append((box.text(), box.informativeText()))
+        return 0
+    monkeypatch.setattr(sp.QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(sp.QMessageBox, "clickedButton",
+                        lambda box: next(b for b in box.buttons()
+                                         if b.text().startswith("Usuń")))
+    p._delete_many(p._selected_entries())
+    assert _wait_for(lambda: sorted(os.listdir(bulk)) == ["keep.txt"])
+    assert len(asked) == 1
+    assert "2 pliki i 1 katalog" in asked[0][0]
+    assert "2 pliki, 1 podkatalog" in asked[0][1]
+    assert _wait_for(lambda: any("Usunięto 3" in t for e, t in dlg.msgs if not e))
+
+
+def test_bulk_delete_goes_on_past_an_entry_that_fails(sp, world, dlg):
+    srv, root, warnings = world
+    bulk = root / "bulk2"
+    bulk.mkdir()
+    (bulk / "a.txt").write_bytes(b"a")
+    p = dlg._sftp_panel
+    _goto(p, "/bulk2")
+    p._run_delete_many([("/bulk2/gone.txt", False, "gone.txt"),
+                        ("/bulk2/a.txt", False, "a.txt")])
+    assert _wait_for(lambda: not (bulk / "a.txt").exists())
+    assert _wait_for(lambda: any(e and "Usunięto 1 z 2" in t and "gone.txt" in t
+                                 for e, t in dlg.msgs))

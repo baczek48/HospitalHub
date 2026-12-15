@@ -413,3 +413,113 @@ def test_a_pinned_notes_window_steps_down_for_a_modal_dialog(app, monkeypatch):
     dlg.pin.setChecked(False)
     assert not dlg.is_pinned() and not dlg.is_on_top()
     assert p.close_notes()
+
+
+# ── 2026-12-08: owner's layout, moving groups and commands, hidden tabs ────
+
+def test_the_default_buttons_follow_the_owners_layout():
+    groups = up.default_plan()["groups"]
+    labels = [[c["label"] for c in g["commands"]] for g in groups[:3]]
+    assert labels[0] == ["Stop", "Procesy java", "Instaluj", "Start + log"]
+    assert labels[1] == ["Stop", "Procesy java", "Przenieś do old",
+                         "Instaluj + chmod", "Start + log"]
+    assert labels[2] == ["Stop + docker down", "Procesy java", "Przenieś do old",
+                         "Instaluj + chmod", "Start docker", "Start tomcat"]
+    red = [[c["confirm"] for c in g["commands"]] for g in groups[:3]]
+    assert red[0] == [True, False, True, False]
+    assert red[1] == [True, False, True, True, True]
+    assert red[2] == [True, False, True, True, True, True]
+    zm = {c["label"]: c["text"] for c in groups[2]["commands"]}
+    assert "docker compose up -d" in zm["Start docker"]
+    assert "systemctl" not in zm["Start docker"]
+    assert zm["Start tomcat"] == "systemctl start tomcat"
+
+
+def test_groups_move_up_and_down(app):
+    from ui.upgrade_panel import UpgradePanel
+    h = _hospital()
+    h.upgrade = up.default_plan()
+    p = UpgradePanel(h)
+    names = lambda: [g["name"].split(" (")[0] for g in h.upgrade["groups"]]  # noqa: E731
+    second = p._plan["groups"][1]
+    p._move_group(second, -1)
+    assert names()[:2] == ["Platforma", "AMMS"]
+    p._move_group(second, -1)                 # already first — nothing
+    assert names()[0] == "Platforma"
+    last = p._plan["groups"][-1]
+    p._move_group(last, 1)                    # already last — nothing
+    assert names()[-1] == "Balancer"
+
+
+def test_dragging_a_command_onto_another_swaps_them(app):
+    from PyQt6.QtCore import QMimeData, QPointF, Qt
+    from PyQt6.QtGui import QDropEvent
+    from ui.upgrade_panel import UpgradePanel, _CommandButton
+    h = _hospital()
+    h.upgrade = up.default_plan()
+    h.upgrade["groups"][0]["machines"] = [h.machines[0].id]
+    p = UpgradePanel(h)
+    g = h.upgrade["groups"][0]
+    btns = {b.text(): b for b in p.findChildren(_CommandButton)
+            if b._gid == g["id"]}
+    stop, start = btns["Stop"], btns["Start + log"]
+    mime = QMimeData()
+    mime.setData(_CommandButton.MIME, f"{g['id']}\n{stop._cid}".encode())
+    ev = QDropEvent(QPointF(5, 5), Qt.DropAction.MoveAction, mime,
+                    Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    start.dropEvent(ev)
+    pump(50)
+    g = h.upgrade["groups"][0]                # the panel saves a copy
+    assert [c["label"] for c in g["commands"]] == \
+        ["Start + log", "Procesy java", "Instaluj", "Stop"]
+    # A command of another group is not taken.
+    other = h.upgrade["groups"][1]
+    mime2 = QMimeData()
+    mime2.setData(_CommandButton.MIME,
+                  f"{other['id']}\n{other['commands'][0]['id']}".encode())
+    target = next(b for b in p.findChildren(_CommandButton)
+                  if b._gid == g["id"] and b.text() == "Instaluj")
+    target.dropEvent(QDropEvent(QPointF(5, 5), Qt.DropAction.MoveAction, mime2,
+                                Qt.MouseButton.LeftButton,
+                                Qt.KeyboardModifier.NoModifier))
+    pump(50)
+    g = h.upgrade["groups"][0]
+    assert [c["label"] for c in g["commands"]] == \
+        ["Start + log", "Procesy java", "Instaluj", "Stop"]
+
+
+def test_the_upgrade_and_si_tabs_can_be_hidden(window):
+    import config
+    tabs = window._left_tabs
+    shown = lambda: [tabs.tabText(i) for i in range(tabs.count())  # noqa: E731
+                     if tabs.isTabVisible(i)]
+    assert shown() == ["Maszyny", "Pliki", "Aktualizacja AMMS", "SI"]
+    tabs.setCurrentWidget(window._upgrade_panel)
+    window._tab_actions["upgrade"].setChecked(False)
+    assert shown() == ["Maszyny", "Pliki", "SI"]
+    assert tabs.currentWidget() is window._env_panel
+    window._tab_actions["si"].setChecked(False)
+    assert shown() == ["Maszyny", "Pliki"]
+    assert config.load_remote_tabs() == {"upgrade": False, "si": False}
+    window._tab_actions["si"].setChecked(True)
+    assert shown() == ["Maszyny", "Pliki", "SI"]
+    assert config.load_remote_tabs() == {"upgrade": False, "si": True}
+
+
+def test_hidden_tabs_stay_hidden_in_a_new_window(app, tmp_path):
+    import config
+    from crypto import encrypt
+    from ui.remote_window import RemoteWindow
+    config.save_remote_tab("si", False)
+    h = _hospital()
+    path = tmp_path / "t.vault"
+    path.write_bytes(encrypt(models.to_dict([h]), "p"))
+    w = RemoteWindow(str(path), "p", models.from_dict(models.to_dict([h])))
+    try:
+        tabs = w._left_tabs
+        assert not tabs.isTabVisible(tabs.indexOf(w._si_panel))
+        assert tabs.isTabVisible(tabs.indexOf(w._upgrade_panel))
+        assert not w._tab_actions["si"].isChecked()
+    finally:
+        w.close_without_asking()
+        pump(50)
