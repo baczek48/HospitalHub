@@ -23,6 +23,13 @@ import obserwatorium as obs
 PYZ = b"#!/bin/sh\n# obserwator testowy\n" + b"x" * 5000
 
 
+@pytest.fixture(autouse=True)
+def _db_state_unlocked(monkeypatch):
+    """These tests are about collecting; the lock (2026-12-17) has its own tests."""
+    from ui import db_state_lock
+    monkeypatch.setattr(db_state_lock, "unlocked", lambda: True)
+
+
 def _payload(**kw):
     p = {"format": obs.FORMAT, "utworzono": "2026-12-10T13:00:00Z", "program": "HH Obserwatorium 0.2.1",
          "placowka": "Szpital Testowy", "maszyna": {"host": "test-db", "agent_id": "a-1", "os": "Oracle Linux 8.10",

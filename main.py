@@ -523,6 +523,7 @@ class AppManager:
                 self._show_window(window)
 
     def _force_close_window(self, window: MainWindow):
+        getattr(window, "flush_notes", lambda: None)()
         if window._unsaved:
             window.show()
             window.raise_()
@@ -563,6 +564,7 @@ class AppManager:
         """Close everything; False when the user cancelled (or `before_quit`,
         called once nothing else can stop the quit, returned False)."""
         for w in list(self._windows):
+            getattr(w, "flush_notes", lambda: None)()
             if w._unsaved:
                 w.show()
                 w.raise_()

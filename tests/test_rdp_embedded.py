@@ -203,8 +203,12 @@ def call_tool(panel, name):
 
 def test_an_rdp_panel_offers_the_screenshot_tool_only(app):
     panel, proc = make_panel(ScreenTarget())
-    assert proc.tools == cs.SCREEN_TOOLS
-    assert panel._server.tools == cs.SCREEN_TOOLS
+    # 2026-12-17: plus the read-only reader of the owner's own attachments.
+    # 2026-12-17: and the panel's case card (read / change the shared notes).
+    import claude_attachments as ca
+    import panel_link as pl
+    assert proc.tools == cs.SCREEN_TOOLS + [ca.ATTACHMENT_TOOL] + pl.PANEL_TOOLS
+    assert panel._server.tools == cs.SCREEN_TOOLS + [ca.ATTACHMENT_TOOL] + pl.PANEL_TOOLS
     assert "screen_capture" in proc.prompt and "NIE są maskowane" in proc.prompt
     assert panel._btn_live.isHidden()
     panel._toggle_live(True)

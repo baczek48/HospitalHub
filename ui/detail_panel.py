@@ -395,8 +395,11 @@ def _fit_table_columns(table) -> None:
 
 
 def _has_db_state(machine) -> bool:
-    """Maszyna z przyciskiem „Stan bazy” (2026-12-11): oznaczona w jej opcjach i łączona przez SSH."""
-    return bool(getattr(machine, "db_state", False)) and getattr(machine, "connection_type", "SSH") == "SSH"
+    """Maszyna z przyciskiem „Stan bazy” (2026-12-11): oznaczona w jej opcjach i łączona przez SSH —
+    i zbieranie odblokowane na tym komputerze hasłem admina (2026-12-17)."""
+    from ui import db_state_lock
+    return (bool(getattr(machine, "db_state", False))
+            and getattr(machine, "connection_type", "SSH") == "SSH" and db_state_lock.unlocked())
 
 
 def _setup_table_columns(
@@ -889,13 +892,55 @@ class DetailPanel(QWidget):
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; }
         """)
         notes_layout = QVBoxLayout(notes_group)
-        self._notes_edit = QTextEdit()
-        self._notes_edit.setMaximumHeight(100)
+        notes_layout.setSpacing(4)
+        # 2026-12-17 (owner: "ciężko się przewija po tym polu; chciałbym je
+        # otworzyć w odrębnym okienku"): the field grows with the text, marks
+        # headings, IPs and links, and opens in a window with text tools.
+        from ui.notes_editor import NotesEdit
+        notes_head = QHBoxLayout()
+        notes_head.setSpacing(6)
+        self._notes_info = QLabel("")
+        self._notes_info.setStyleSheet("color: #6e7681; font-size: 11px; font-weight: normal;")
+        notes_head.addWidget(self._notes_info)
+        notes_head.addStretch()
+        self._notes_open_btn = QPushButton("Otwórz w oknie")
+        set_icon(self._notes_open_btn, "external", "#8b949e", active="#58a6ff", size=13)
+        self._notes_open_btn.setToolTip(
+            "Notatki w osobnym, dużym oknie: szukanie i zamiana, listy, nagłówki "
+            "sekcji z nawigacją, numery wierszy, powiększenie")
+        self._notes_open_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #8b949e; border: 1px solid #30363d;"
+            " border-radius: 4px; padding: 3px 9px; font-size: 11px; font-weight: normal; }"
+            "QPushButton:hover { color: #58a6ff; border-color: #1f6feb; }")
+        self._notes_open_btn.clicked.connect(self._open_notes_window)
+        notes_head.addWidget(self._notes_open_btn)
+        notes_layout.addLayout(notes_head)
+        self._notes_edit = NotesEdit()
+        self._notes_edit.setObjectName("notesInline")
+        self._notes_edit.setStyleSheet(
+            "QPlainTextEdit#notesInline { background: #0d1117; color: #c9d1d9;"
+            " border: 1px solid #30363d; border-radius: 6px; padding: 2px 4px;"
+            " font-size: 12px; font-weight: normal; }"
+            "QPlainTextEdit#notesInline:focus { border-color: #1f6feb; }"
+            "QPlainTextEdit#notesInline[busy=\"true\"] { color: #8b949e; }")
         self._notes_edit.setPlaceholderText(
-            "Dodatkowe informacje, specyfika środowiska, kontakty..."
+            "Dodatkowe informacje, specyfika środowiska, kontakty…  "
+            "(# Nagłówek, - lista; „Otwórz w oknie” — więcej miejsca i narzędzia)"
         )
+        self._notes_edit.setProperty(
+            "extra_menu", lambda menu: (menu.addSeparator(), menu.addAction(
+                "Otwórz w osobnym oknie…").triggered.connect(self._open_notes_window)))
         self._notes_edit.textChanged.connect(self._on_notes_changed)
+        self._notes_edit.textChanged.connect(self._update_notes_info)
+        # Wrapped lines change with the width too: fit on the layout's size.
+        self._notes_edit.document().documentLayout().documentSizeChanged.connect(
+            lambda _size: self._fit_notes())
         notes_layout.addWidget(self._notes_edit)
+        #: Notes open in their own window: hospital id → NotesWindow.
+        self._note_windows: dict = {}
+        from ui import db_state_lock
+        db_state_lock.notifier().changed.connect(self._on_db_state_lock)
+        self._fit_notes()
         bottom_layout.addWidget(notes_group)
         bottom_layout.addStretch()
 
@@ -918,6 +963,7 @@ class DetailPanel(QWidget):
 
     def cleanup(self):
         """Stop timers and workers — call before discarding this panel."""
+        self.close_note_windows()
         if hasattr(self, '_vpn_poll_timer'):
             self._vpn_poll_timer.stop()
         # Both block without an event loop (a 20 s window search, a client's
@@ -948,6 +994,14 @@ class DetailPanel(QWidget):
         self._refresh()
 
     def show_hospital(self, hospital: models.Hospital, all_hospitals: list):
+        # A notes window of a hospital no longer here (another vault, a
+        # deleted hospital) would edit what is not saved anywhere.
+        if getattr(self, "_note_windows", None):
+            if all_hospitals is None:
+                keep = [x for x in (self._all_hospitals or [])]
+            else:
+                keep = list(all_hospitals)
+            self.close_note_windows(keep)
         self.current_hospital = hospital
         self._all_hospitals = all_hospitals
         if hospital is None:
@@ -963,9 +1017,7 @@ class DetailPanel(QWidget):
         if not h:
             return
         self._name_label.setText(h.name)
-        self._notes_edit.blockSignals(True)
-        self._notes_edit.setPlainText(h.notes)
-        self._notes_edit.blockSignals(False)
+        self._show_notes(h)
         self._refresh_machines()
         self._refresh_databases()
         self._update_vpn_btn()
@@ -1483,14 +1535,111 @@ class DetailPanel(QWidget):
             yes="Usuń szpital", no="Anuluj",
         ):
             self._all_hospitals.remove(self.current_hospital)
+            win = self._note_windows.pop(id(h), None)
+            if win is not None:
+                win.close()
             self.current_hospital = None
             self.data_changed.emit()
             self.show_hospital(None, None)
 
     def _on_notes_changed(self):
-        if self.current_hospital:
+        if self.current_hospital and not self._notes_edit.isReadOnly():
             self.current_hospital.notes = self._notes_edit.toPlainText()
             self.data_changed.emit()
+
+    # -- notes: the field and its window (2026-12-17) ------------------------ #
+
+    def _show_notes(self, h) -> None:
+        """The field shows `h`'s notes; read-only while they are open in
+        their window (edited there — one place, no two versions)."""
+        edit = self._notes_edit
+        text = h.notes or ""
+        if edit.toPlainText() != text:
+            bar = edit.verticalScrollBar().value()
+            edit.blockSignals(True)
+            edit.setPlainText(text)
+            edit.blockSignals(False)
+            edit.verticalScrollBar().setValue(bar)
+            self._fit_notes()
+        in_window = id(h) in self._note_windows
+        edit.setReadOnly(in_window)
+        if bool(edit.property("busy")) != in_window:
+            edit.setProperty("busy", in_window)
+            edit.style().unpolish(edit)
+            edit.style().polish(edit)
+        self._notes_open_btn.setText("Pokaż okno notatek" if in_window else "Otwórz w oknie")
+        self._update_notes_info()
+
+    def _update_notes_info(self) -> None:
+        h = self.current_hospital
+        if h is not None and id(h) in self._note_windows:
+            self._notes_info.setText("Edytujesz w osobnym oknie — tu podgląd")
+            return
+        text = self._notes_edit.toPlainText()
+        if not text.strip():
+            self._notes_info.setText("")
+            return
+        lines = text.count("\n") + 1
+        self._notes_info.setText(plural(lines, "wiersz", "wiersze", "wierszy"))
+
+    def _fit_notes(self) -> None:
+        """The field as tall as its text — between 4 and ~14 lines; more
+        scrolls inside (or: the window)."""
+        edit = self._notes_edit
+        lines = max(1, int(edit.document().documentLayout().documentSize().height()))
+        line_h = edit.fontMetrics().lineSpacing()
+        frame = edit.frameWidth() * 2 + int(edit.document().documentMargin() * 2) + 6
+        edit.setFixedHeight(max(4, min(14, lines)) * line_h + frame)
+        self._update_notes_info()
+
+    def _open_notes_window(self) -> None:
+        h = self.current_hospital
+        if h is None:
+            return
+        win = self._note_windows.get(id(h))
+        if win is None:
+            from ui.notes_editor import NotesWindow
+            main = self.window()
+            save = getattr(main, "_save", None)
+            win = NotesWindow(main, h, self._on_window_notes, save if callable(save) else None)
+            win.closed.connect(self._on_notes_window_closed)
+            self._note_windows[id(h)] = win
+            # Where the field's cursor was.
+            cur = win.editor.edit.textCursor()
+            cur.setPosition(min(self._notes_edit.textCursor().position(),
+                                len(win.editor.text())))
+            win.editor.edit.setTextCursor(cur)
+            self._show_notes(h)
+            win.show()
+        win.showNormal() if win.isMinimized() else None
+        win.raise_()
+        win.activateWindow()
+        win.editor.edit.setFocus()
+
+    def _on_window_notes(self, h, text: str) -> None:
+        h.notes = text
+        self.data_changed.emit()
+        if h is self.current_hospital:
+            self._show_notes(h)
+
+    def _on_notes_window_closed(self, h) -> None:
+        self._note_windows.pop(id(h), None)
+        if h is self.current_hospital:
+            self._show_notes(h)
+
+    def flush_note_windows(self) -> None:
+        """What is typed in the notes windows — to the hospitals now (before
+        a save or a question about unsaved changes)."""
+        for win in list(self._note_windows.values()):
+            win.flush()
+
+    def close_note_windows(self, keep=None) -> None:
+        """Close the notes windows — of every hospital, or of those not in
+        `keep` (another vault opened, a hospital deleted)."""
+        alive = {id(x) for x in keep} if keep is not None else set()
+        for key, win in list(self._note_windows.items()):
+            if key not in alive:
+                win.close()
 
     # ------------------------------------------------------------------ #
     # Machine actions                                                      #
@@ -1527,6 +1676,10 @@ class DetailPanel(QWidget):
             dlg.showMaximized()
         else:
             dlg.show()
+
+    def _on_db_state_lock(self, _on: bool) -> None:
+        if self.current_hospital is not None:
+            self._refresh_machines()
 
     def _collect_db_state(self, machine: models.Machine) -> None:
         """„Stan bazy” z okna szpitala (2026-12-11): karta SSH tej maszyny (istniejąca albo nowa)

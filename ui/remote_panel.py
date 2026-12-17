@@ -198,19 +198,22 @@ class _HoverTip(QLabel):
 
 
 class _NotesDialog(QDialog):
-    """The hospital's notes, as in the hospital view of HospitalHub."""
+    """The hospital's notes — the same editor as in HospitalHub (2026-12-17:
+    find and replace, lists, sections, line numbers); Zapisz / Anuluj."""
 
     def __init__(self, parent, hospital_name: str, text: str):
         super().__init__(parent)
+        from ui.notes_editor import NotesEditor
         self.setWindowTitle(f"Notatki — {hospital_name}" if hospital_name
                             else "Notatki")
-        self.resize(560, 420)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self.resize(780, 560)
+        self.setStyleSheet("QDialog { background: #0d1117; }")
         lay = QVBoxLayout(self)
-        self._edit = QPlainTextEdit(text)
-        self._edit.setStyleSheet(
-            "QPlainTextEdit { background:#0d1117; color:#c9d1d9;"
-            " border:1px solid #30363d; border-radius:6px; padding:6px; }")
-        lay.addWidget(self._edit, 1)
+        lay.setContentsMargins(12, 10, 12, 10)
+        self._editor = NotesEditor(text, hint="Ctrl+S — zapisz")
+        self._edit = self._editor.edit
+        lay.addWidget(self._editor, 1)
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
                                | QDialogButtonBox.StandardButton.Cancel)
         box.button(QDialogButtonBox.StandardButton.Save).setText("Zapisz")
@@ -218,6 +221,23 @@ class _NotesDialog(QDialog):
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
         lay.addWidget(box)
+        from PyQt6.QtGui import QAction, QKeySequence
+        save = QAction(self)
+        save.setShortcut(QKeySequence("Ctrl+S"))
+        save.triggered.connect(self.accept)
+        self.addAction(save)
+        import config
+        self._editor.apply_view(config.load_notes_view())
+
+    def done(self, result: int) -> None:
+        try:
+            import config
+            state = config.load_notes_view()
+            state.update(self._editor.view_state())
+            config.save_notes_view(state)
+        except Exception:
+            pass
+        super().done(result)
 
     def text(self) -> str:
         return self._edit.toPlainText()
@@ -728,7 +748,9 @@ class RemoteMachinesPanel(QWidget):
         if kind == "machine" and item.ip:
             menu.addAction(icon("copy", "#c9d1d9"), "Kopiuj IP",
                            lambda: _clipboard_copy(item.ip))
-        if kind == "machine" and ctype == "SSH" and getattr(item, "db_state", False):
+        from ui import db_state_lock
+        if (kind == "machine" and ctype == "SSH" and getattr(item, "db_state", False)
+                and db_state_lock.unlocked()):
             menu.addAction(icon("database", "#3fb950"), "Stan bazy → plik dla panelu AMMS",
                            lambda: self.db_state_machine.emit(item))
         menu.addSeparator()

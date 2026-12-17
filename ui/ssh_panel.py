@@ -8978,6 +8978,8 @@ class SshDialog(QDialog):
             "QPushButton:hover{background:#152b15;border-color:#2d5a2d;}")
         self._btn_dbstate.clicked.connect(lambda _=False: self._collect_db_state())
         self._btn_dbstate.setVisible(False)
+        from ui import db_state_lock
+        db_state_lock.notifier().changed.connect(self._on_db_state_lock)
 
         tb.addWidget(self._btn_multiexec)
         tb.addWidget(btn_new)
@@ -9752,9 +9754,16 @@ class SshDialog(QDialog):
             return None
         return pane.mapTo(splitter, QPoint(0, 0)).y()
 
+    def _on_db_state_lock(self, _on: bool) -> None:
+        self._update_dbstate_button()
+
     def _machine_has_db_state(self, machine) -> bool:
-        """Flaga z vaulta (aktualna także po edycji maszyny przy otwartym oknie)."""
+        """Flaga z vaulta (aktualna także po edycji maszyny przy otwartym oknie); zbieranie
+        odblokowane na tym komputerze hasłem admina (2026-12-17)."""
+        from ui import db_state_lock
         if machine is None or getattr(machine, "connection_type", "SSH") != "SSH":
+            return False
+        if not db_state_lock.unlocked():
             return False
         for m in (getattr(self._hospital, "machines", None) or []):
             if m.id == getattr(machine, "id", None):
@@ -9809,6 +9818,12 @@ class SshDialog(QDialog):
 
     def _collect_db_state(self, s=None) -> None:
         """„Stan bazy”: okno zbierania dla karty SSH (jedno na kartę)."""
+        from ui import db_state_lock
+        if not db_state_lock.unlocked():
+            QMessageBox.information(self, "Stan bazy",
+                                    "Zbieranie stanu baz jest zablokowane na tym komputerze — "
+                                    "odblokujesz je hasłem admina w menu Ustawienia.")
+            return
         s = s if s is not None else self._current_session()
         if s is None or s.is_rdp:
             QMessageBox.information(
@@ -10041,7 +10056,8 @@ class SshDialog(QDialog):
         target = (_RdpSupportTarget(self, s) if s.is_rdp
                   else _SupportTarget(self, s))
         panel = ClaudeSupportPanel(target, self, store=self._thread_store(),
-                                   thread=thread)
+                                   thread=thread,
+                                   hospital=getattr(self._hospital, "name", "") or "")
         panel.closed.connect(
             lambda s=s, p=panel: self._on_claude_support_closed(s, p))
         panel.dismissed.connect(

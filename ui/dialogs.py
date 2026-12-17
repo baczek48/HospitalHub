@@ -275,6 +275,17 @@ class MachineDialog(_DiscardGuard, FormStyled, QDialog):
             "„Stan bazy”: zbiera kopie RMAN, archivelogi, FRA, przestrzenie i dyski (tylko odczyt) "
             "i wysyła do panelu AMMS.")
         self._form.addRow("", self._db_state_cb)
+        # 2026-12-17: only where collecting is unlocked with the admin password;
+        # elsewhere the option keeps what it was, untouched.
+        from ui import db_state_lock
+        if not db_state_lock.unlocked():
+            self._db_state_cb.setEnabled(False)
+            self._db_state_cb.setText("Maszyna bazodanowa Oracle — „Stan bazy” zablokowany "
+                                      "na tym komputerze")
+            self._db_state_cb.setStyleSheet("QCheckBox:disabled { color: #6e7681; }")
+            self._db_state_cb.setToolTip(
+                "Zbieranie stanu baz jest zablokowane na tym komputerze — odblokujesz je "
+                "hasłem admina w menu Ustawienia → Odblokuj zbieranie stanu baz.")
 
         # WWW URL — visible only when WWW is selected
         self._www_url_edit = QLineEdit(self._machine.www_url or "")

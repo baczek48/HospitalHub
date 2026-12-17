@@ -382,13 +382,15 @@ class ClaudeProcess:
         threading.Thread(target=self._read_stdout, name="claude-out", daemon=True).start()
         threading.Thread(target=self._read_stderr, name="claude-err", daemon=True).start()
 
-    def send(self, text: str) -> None:
+    def send(self, content) -> None:
+        """A message: plain text, or a list of content blocks — text, image
+        and document (PDF) blocks for attachments (claude_attachments)."""
         with self._lock:
             proc = self._proc
             if proc is None or proc.stdin is None:
                 raise RuntimeError("claude is not running")
             proc.stdin.write(json.dumps({"type": "user", "message": {
-                "role": "user", "content": text}}, ensure_ascii=False) + "\n")
+                "role": "user", "content": content}}, ensure_ascii=False) + "\n")
             proc.stdin.flush()
 
     def stop(self) -> None:

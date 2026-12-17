@@ -191,7 +191,7 @@ def app():
 
 class Target:
     def label(self):
-        return "10.0.60.225 (srvDB)"
+        return "192.0.2.60 (srvDB)"
 
     def alive(self):
         return True
@@ -277,7 +277,11 @@ def test_a_saved_thread_resumes_with_its_history(app, store, records, monkeypatc
                         messages=[{"who": "user", "text": "pytanie"},
                                   {"who": "claude", "text": "odpowiedź"}])
     panel, proc = make(store, thread)
+    tools = proc.kw.pop("tools")
     assert proc.kw == {"session_id": SID, "resume": True, "cwd": str(tmp_path)}
+    # 2026-12-17: the terminal reader and the attachment reader, nothing else.
+    assert [t["name"] for t in tools] == ["terminal_read", "attachment_read",
+                                          "panel_rozmowa"]
     from PyQt6.QtWidgets import QLabel
     texts = " ".join(l.text() for l in panel.findChildren(QLabel))
     assert "pytanie" in texts and "Wznowiono wątek" in texts

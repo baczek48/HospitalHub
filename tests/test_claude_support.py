@@ -209,7 +209,7 @@ class Target:
         self.reads = []
 
     def label(self):
-        return "10.0.60.225 (srvDB)"
+        return "192.0.2.60 (srvDB)"
 
     def alive(self):
         return self._alive
@@ -264,7 +264,7 @@ def pump():
 def test_the_panel_starts_claude_with_its_server_and_the_tab_in_the_prompt(app):
     panel, proc = make_panel(app)
     assert proc.url.startswith("http://127.0.0.1:") and proc.token
-    assert "10.0.60.225 (srvDB)" in proc.prompt
+    assert "192.0.2.60 (srvDB)" in proc.prompt
     assert "Nie możesz niczego wpisać" in proc.prompt
     panel.end()
     assert proc.stopped
@@ -714,7 +714,13 @@ def test_nothing_reaches_claude_without_the_mask():
     senders = {name for name, fn in funcs.items()
                for n in ast.walk(fn) if isinstance(n, ast.Call)
                and isinstance(n.func, ast.Attribute) and n.func.attr == "send"}
-    assert senders == {"_send", "_live_tick"}, senders
+    # 2026-12-17: _send masks, then _deliver sends (after the panel's
+    # context came) — and nothing but _send calls _deliver.
+    assert senders == {"_deliver", "_live_tick"}, senders
+    callers = {name for name, fn in funcs.items()
+               for n in ast.walk(fn) if isinstance(n, ast.Call)
+               and isinstance(n.func, ast.Attribute) and n.func.attr == "_deliver"}
+    assert callers == {"_send"}, callers
     for name in ("_send", "_live_tick", "_on_tool_request"):
         calls = {n.func.attr for n in ast.walk(funcs[name]) if isinstance(n, ast.Call)
                  and isinstance(n.func, ast.Attribute)}

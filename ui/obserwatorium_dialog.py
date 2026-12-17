@@ -182,7 +182,7 @@ class PanelSettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Panel AMMS — wysyłka stanu baz")
+        self.setWindowTitle("Panel serwisowy AMMS — połączenie")
         self.setMinimumWidth(520)
         self.setStyleSheet("QDialog{background:#0d1117;}QLabel{color:#c9d1d9;font-size:12px;}"
                            "QLineEdit{background:#151b23;color:#e6edf3;border:1px solid #30363d;border-radius:6px;"
@@ -191,8 +191,12 @@ class PanelSettingsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(8)
-        lay.addWidget(_label("Gdzie HospitalHub wysyła stan baz zebrany przyciskiem <b>Stan bazy</b>. "
-                             "Klucz znajdziesz w panelu AMMS: Ustawienia → HospitalHub.", wrap=True))
+        # 2026-12-17 (owner): one place for the panel's address and key — the
+        # "Stan bazy" visits and the Claude threads linked with the panel use it.
+        lay.addWidget(_label("Adres panelu serwisowego AMMS i klucz HospitalHub — wspólne dla "
+                             "wysyłki <b>Stanu bazy</b> i łączenia wątków Claude'a z rozmowami "
+                             "panelu. Klucz znajdziesz w panelu: Ustawienia → HospitalHub.",
+                             wrap=True))
         lay.addWidget(_label("Adres panelu", "color:#8b949e;"))
         self._url = QLineEdit(cfg["url"] or obs.DEFAULT_PANEL)
         lay.addWidget(self._url)

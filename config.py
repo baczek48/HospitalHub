@@ -400,3 +400,59 @@ def save_obs_panel(url: str, key: str) -> None:
     data = _load_all()
     data["obs_panel"] = {"url": url or "", "key": key or ""}
     _save_all(data)
+
+
+
+def _vault_key(vault_path: str) -> str:
+    return os.path.normcase(os.path.abspath(vault_path)) if vault_path else ""
+
+
+def load_export_choice(vault_path: str) -> dict:
+    """Co przy „Eksportuj vault…” zostało ostatnio odznaczone (2026-12-17), dla tego pliku
+    vaulta: {"skip": [id…], "no_password": [id…]} — same identyfikatory, bez nazw i haseł."""
+    d = (_load_all().get("export_choice") or {}).get(_vault_key(vault_path))
+    d = d if isinstance(d, dict) else {}
+    return {"skip": [str(x) for x in d.get("skip") or []],
+            "no_password": [str(x) for x in d.get("no_password") or []]}
+
+
+def save_export_choice(vault_path: str, skip, no_password) -> None:
+    data = _load_all()
+    all_choices = data.get("export_choice") if isinstance(data.get("export_choice"), dict) else {}
+    key = _vault_key(vault_path)
+    if skip or no_password:
+        all_choices[key] = {"skip": sorted(skip), "no_password": sorted(no_password)}
+    else:
+        all_choices.pop(key, None)
+    data["export_choice"] = all_choices
+    _save_all(data)
+
+
+def load_notes_view() -> dict:
+    """The hospital notes window (2026-12-17): wrapping, line numbers,
+    monospace, sections, zoom and its size — one for every hospital."""
+    value = _load_all().get("notes_view")
+    return value if isinstance(value, dict) else {}
+
+
+def save_notes_view(state: dict) -> None:
+    data = _load_all()
+    data["notes_view"] = {k: state[k] for k in ("wrap", "numbers", "mono", "outline",
+                                                  "zoom", "geometry") if k in state}
+    _save_all(data)
+
+
+
+def load_db_state_unlock() -> str:
+    """"Stan bazy" unlocked on this computer (2026-12-17): the stored mark, or ""."""
+    value = _load_all().get("db_state_unlock")
+    return value if isinstance(value, str) else ""
+
+
+def save_db_state_unlock(mark: str) -> None:
+    data = _load_all()
+    if mark:
+        data["db_state_unlock"] = mark
+    else:
+        data.pop("db_state_unlock", None)
+    _save_all(data)

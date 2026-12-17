@@ -68,6 +68,7 @@ _AAD_LIST = b"hospitalhub/claude-threads/list"
 _AAD_KEY = b"hospitalhub/claude-threads/key"
 
 SCREEN_REMOVED = "[zrzut ekranu usunięty z zapisanej rozmowy]"
+PDF_REMOVED = "[załączony PDF usunięty z zapisanej rozmowy]"
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 #: Session ids of the conversations running in this process — nothing may
@@ -310,6 +311,9 @@ def _strip(obj):
     if isinstance(obj, dict):
         if obj.get("type") == "image":
             return {"type": "text", "text": SCREEN_REMOVED}
+        if obj.get("type") == "document":
+            # A PDF attached by the owner (2026-12-17) — not masked either.
+            return {"type": "text", "text": PDF_REMOVED}
         return {k: _strip(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_strip(v) for v in obj]
@@ -452,6 +456,21 @@ class ThreadStore:
                     t["title"] = (title.strip() or t.get("title", ""))[:_TITLE_MAX]
             self._save(threads)
 
+    def set_panel(self, thread_id: str, info: dict | None) -> None:
+        """The thread's link with a conversation of the AMMS service panel
+        (2026-12-17, panel_link): chat id and title, the last panel message
+        and card version Claude got, what was sent.  None: no link."""
+        with self._lock:
+            self._need_key()
+            threads = self._load()
+            for t in threads:
+                if t["id"] == thread_id:
+                    if info:
+                        t["panel"] = dict(info)
+                    else:
+                        t.pop("panel", None)
+            self._save(threads)
+
     def delete(self, thread_id: str) -> None:
         """Forget a thread — its record (sealed or at Claude Code) goes too."""
         with self._lock:
@@ -591,8 +610,11 @@ class ThreadStore:
             return 0
         limit = ((now or datetime.now()) - timedelta(days=days)).isoformat(
             timespec="seconds")
+        # A thread linked with a panel conversation does not expire: the
+        # panel points at it (2026-12-17).
         old = [t["id"] for t in self.threads()
-               if t.get("updated", "") < limit and t["id"] not in LIVE_SESSIONS]
+               if t.get("updated", "") < limit and t["id"] not in LIVE_SESSIONS
+               and not (t.get("panel") or {}).get("chat")]
         for tid in old:
             self.delete(tid)
         return len(old)

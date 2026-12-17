@@ -473,6 +473,14 @@ class RemoteWindow(SshDialog):
             act.toggled.connect(lambda on, k=key: self._set_tab_shown(k, on))
             self._tab_actions[key] = act
 
+        # 2026-12-17: the AMMS service panel's address and key (Stan bazy,
+        # Claude threads) — one place, as in the main HospitalHub.
+        settings.addSeparator()
+        act_panel = settings.addAction("Panel serwisowy AMMS…")
+        act_panel.triggered.connect(self._panel_settings)
+        from ui import db_state_lock
+        db_state_lock.add_menu_action(settings, self, lambda: (self._admin_hash, self._admin_salt))
+
         # 2026-11-24: version, author, release date, folders.
         from ui.about_dialog import add_info_menu
         add_info_menu(bar, self, "Portable", own_vault=lambda: self._vault_path)
@@ -491,6 +499,10 @@ class RemoteWindow(SshDialog):
         if not shown and tabs.currentIndex() == at:
             tabs.setCurrentWidget(self._env_panel)
         tabs.setTabVisible(at, shown)
+
+    def _panel_settings(self):
+        from ui.obserwatorium_dialog import PanelSettingsDialog
+        PanelSettingsDialog(self).exec()
 
     def _set_tab_shown(self, key: str, shown: bool) -> None:
         from config import save_remote_tab

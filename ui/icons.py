@@ -97,12 +97,44 @@ _SHAPES: dict[str, str] = {
     "stop": '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="{c}"'
             ' stroke-width="1"/>',
     "chat": '<path d="M4 5h16v11H9l-5 4Z"/><path d="M8 9.5h8M8 12.5h5"/>',
+    "paperclip": '<path transform="rotate(40 12 12)" d="M15.5 8v8.5a3.5 3.5 0 0 1-7 0'
+                 'V6.5a2.5 2.5 0 0 1 5 0V16a1 1 0 0 1-2 0V8.5"/>',
     "help": '<circle cx="12" cy="12" r="9.5"/>'
             '<path d="M9.3 9.4a2.8 2.8 0 1 1 3.9 2.6c-.8.4-1.2 1-1.2 1.8v.6"/>'
             '<circle cx="12" cy="17.2" r="0.6" fill="{c}"/>',
     "shield": '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6Z"/>'
               '<rect x="9" y="11" width="6" height="5" rx="1"/>'
               '<path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11"/>',
+    # "Wsparcie Claude" (2026-12-17): the panel's mark, live mode, the link
+    # with the AMMS service panel, a saved thread.
+    "sparkle": '<path d="M10.5 4.5c.7 4.4 2.6 6.3 7 7-4.4.7-6.3 2.6-7 7-.7-4.4-2.6-6.3-7-7'
+               ' 4.4-.7 6.3-2.6 7-7Z" fill="{c}" stroke-width="1.2"/>'
+               '<path d="M18.5 2.5v4M16.5 4.5h4" stroke-width="1.6"/>',
+    "live": '<circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>'
+            '<path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8'
+            'M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
+    "link": '<path d="M10.2 13.8a3.8 3.8 0 0 0 5.4 0l3.2-3.2a3.8 3.8 0 0 0-5.4-5.4l-1.4 1.4"/>'
+            '<path d="M13.8 10.2a3.8 3.8 0 0 0-5.4 0l-3.2 3.2a3.8 3.8 0 0 0 5.4 5.4l1.4-1.4"/>',
+    "unlink": '<path d="M13 6.6l.4-.4a3.8 3.8 0 0 1 5.4 5.4l-1.6 1.6"/>'
+              '<path d="M11 17.4l-.4.4a3.8 3.8 0 0 1-5.4-5.4l1.6-1.6"/>'
+              '<path d="M4 4l3 3M20 20l-3-3M9 3.5v2M3.5 9h2M15 20.5v-2M20.5 15h-2"/>',
+    "bookmark": '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4Z"/>',
+    "bookmark-on": '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4Z" fill="{c}"/>',
+    # The notes editor (2026-12-17).
+    "undo": '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    "redo": '<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+    "list": '<path d="M9.5 6.5H20M9.5 12H20M9.5 17.5H20"/>'
+            '<circle cx="5" cy="6.5" r="1.3" fill="{c}" stroke="none"/>'
+            '<circle cx="5" cy="12" r="1.3" fill="{c}" stroke="none"/>'
+            '<circle cx="5" cy="17.5" r="1.3" fill="{c}" stroke="none"/>',
+    "indent": '<path d="M11 6h9M11 12h9M11 18h9M4 8.5 7.5 12 4 15.5"/>',
+    "outdent": '<path d="M11 6h9M11 12h9M11 18h9M7.5 8.5 4 12l3.5 3.5"/>',
+    "heading": '<path d="M6 5v14M16 5v14M6 12h10M19 10l2-1.5V19"/>',
+    "clock": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    "wand": '<path d="M5 19 15.5 8.5M13.5 6.5l2 2"/>'
+            '<path d="M18.5 3v3M17 4.5h3M20 11v2M19 12h2M10 3v2M9 4h2"/>',
+    "wrap": '<path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 16l-2 2 2 2M4 18h5"/>',
+    "replace": '<path d="M4 8h12M13 5l3 3-3 3"/><path d="M20 16H8M11 13l-3 3 3 3"/>',
 }
 
 NAMES = frozenset(_SHAPES)
@@ -207,16 +239,19 @@ _cache: dict[tuple, QIcon] = {}
 
 
 def icon(name: str, color: str = "#c9d1d9", active: str | None = None,
-         themed: bool = True, on: str | None = None) -> QIcon:
+         themed: bool = True, on: str | None = None,
+         disabled: str | None = None) -> QIcon:
     """A crisp icon `name` in `color` (a dark-theme hex; mapped for the light
     theme unless themed=False, e.g. on the always-dark terminal).  `active`:
-    colour under the mouse; `on`: colour of a checked button."""
+    colour under the mouse; `on`: colour of a checked button; `disabled`:
+    of a disabled one (default: dimmed grey)."""
     from ui import theme
+    disabled = disabled or "#484f58"
     if themed:
         color = theme.paint(color)
         active = theme.paint(active) if active else None
         on = theme.paint(on) if on else None
-    disabled = theme.paint("#484f58") if themed else "#484f58"
+        disabled = theme.paint(disabled)
     key = (name, color, active, disabled, on)
     ic = _cache.get(key)
     if ic is None:

@@ -262,7 +262,15 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([230, 820])
 
+    def _on_db_state_lock(self, on: bool) -> None:
+        act = getattr(self, "_act_obs_file", None)
+        if act is not None:
+            act.setVisible(on)
+
     def _send_db_state_files(self):
+        from ui import db_state_lock
+        if not db_state_lock.ask_unlock(self, self._admin_hash, self._admin_salt):
+            return
         from ui.obserwatorium_dialog import send_files_to_panel
         send_files_to_panel(self)
 
@@ -280,6 +288,14 @@ class MainWindow(QMainWindow):
         act_save_as = file_menu.addAction("Zapisz jako / Eksportuj")
         act_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
         act_save_as.triggered.connect(self._save_as)
+
+        if self._vault_type != "vpn":
+            # 2026-12-17 (owner): a copy of the whole vault without what is
+            # ticked off (machines, logins, passwords…).
+            act_export_vault = file_menu.addAction("Eksportuj vault (wybrane elementy)…")
+            act_export_vault.setToolTip("Kopia vaulta do osobnego pliku bez odznaczonych "
+                                        "maszyn, loginów i haseł")
+            act_export_vault.triggered.connect(lambda: self._export_vault())
 
         act_merge = file_menu.addAction("Scal zmiany z innego vaulta…")
         act_merge.triggered.connect(self._merge_from_vault)
@@ -327,6 +343,11 @@ class MainWindow(QMainWindow):
             act_obs_file.setToolTip("Plik z HospitalHub Portable (Stan bazy) albo z programu "
                                     "HH Obserwatorium uruchomionego na maszynie")
             act_obs_file.triggered.connect(self._send_db_state_files)
+            # 2026-12-17: only where collecting is unlocked with the admin password.
+            from ui import db_state_lock
+            act_obs_file.setVisible(db_state_lock.unlocked())
+            self._act_obs_file = act_obs_file
+            db_state_lock.notifier().changed.connect(self._on_db_state_lock)
             file_menu.addSeparator()
 
         act_close = file_menu.addAction("Zamknij okno")
@@ -358,6 +379,18 @@ class MainWindow(QMainWindow):
             act_pin.triggered.connect(lambda: vpn_dock.redock(self))
             view_menu.aboutToShow.connect(lambda: act_pin.setEnabled(
                 vpn_dock.dock_of(self) is None and vpn_dock.find_host() is not None))
+
+        # 2026-12-17 (owner): the AMMS service panel's address and key in one
+        # place — before, only from the "Stan bazy" window.
+        if self._vault_type != "vpn":
+            settings_menu = menu.addMenu("Ustawienia")
+            act_panel = settings_menu.addAction("Panel serwisowy AMMS…")
+            act_panel.setToolTip("Adres panelu i klucz HospitalHub (Stan bazy, wątki Claude'a)")
+            act_panel.triggered.connect(self._panel_settings)
+            from ui import db_state_lock
+            settings_menu.addSeparator()
+            db_state_lock.add_menu_action(settings_menu, self,
+                                          lambda: (self._admin_hash, self._admin_salt))
 
         if self._vault_type == "vpn" and self._vpn_panel:
             sort_menu = menu.addMenu("Sortuj")
@@ -755,11 +788,18 @@ class MainWindow(QMainWindow):
                 _unlock_claude_threads(self)
                 self._update_title()
 
+    def flush_notes(self) -> None:
+        """The notes windows' last keystrokes into the hospitals (2026-12-17)."""
+        panel = getattr(self, "_detail_panel", None)
+        if panel is not None and hasattr(panel, "flush_note_windows"):
+            panel.flush_note_windows()
+
     def _do_save(self, path: str) -> bool:
         # A save already running (nested event loop below): refuse, do not
         # start a second one over the same file (D-06).
         if getattr(self, "_saving", False):
             return False
+        getattr(self, "flush_notes", lambda: None)()
         self._saving = True
         try:
             return self._do_save_now(path)
@@ -792,6 +832,65 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Błąd zapisu", f"Nie można zapisać pliku:\n{e}")
             return False
+
+    def _panel_settings(self):
+        from ui.obserwatorium_dialog import PanelSettingsDialog
+        PanelSettingsDialog(self).exec()
+
+    def _export_vault(self):
+        """Plik → „Eksportuj vault (wybrane elementy)…” (2026-12-17): the
+        whole vault to another file, without what the owner ticked off."""
+        import vault_export
+        from config import load_export_choice, save_export_choice
+        from ui.vault_export_dialog import ExportVaultDialog
+        admin_items = sum(vault_export.admin_item_count(h) for h in self._hospitals)
+        dlg = ExportVaultDialog(self, self._hospitals, self._admin_unlocked,
+                                load_export_choice(self._vault_path or ""),
+                                admin_items=admin_items)
+        if not dlg.exec():
+            return
+        password, skip, no_password = dlg.get_result()
+        known = vault_export.vault_known_ids(self._hospitals)
+        try:
+            save_export_choice(self._vault_path or "", skip & known, no_password & known)
+        except Exception:
+            pass
+        start_dir = os.path.dirname(self._vault_path) if self._vault_path else ""
+        base = (os.path.splitext(os.path.basename(self._vault_path))[0]
+                if self._vault_path else "vault")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Eksportuj vault", os.path.join(start_dir, f"{base}-eksport.vault"),
+            "Vault files (*.vault);;Wszystkie pliki (*)")
+        if not path:
+            return
+        if not path.endswith(".vault"):
+            path += ".vault"
+        own = {os.path.normcase(os.path.abspath(p)) for p in
+               [self._vault_path, load_personal_vpn_vault()]
+               + [v.get("path", "") for v in load_vault_list()] if p}
+        if os.path.normcase(os.path.abspath(path)) in own:
+            QMessageBox.critical(
+                self, "Eksport",
+                "Ten plik to jeden z Twoich vaultów — eksport by go zastąpił.\n"
+                "Wybierz inną nazwę pliku.")
+            return
+        try:
+            data = vault_export.export_vault_data(
+                self._hospitals, skip=skip, no_password=no_password,
+                admin_hash=self._admin_hash or "", admin_salt=self._admin_salt or "")
+            content = encrypt_off_ui_thread(data, password or self._password)
+            write_vault_atomic(path, content, backup=False)
+        except Exception as e:
+            QMessageBox.critical(self, "Błąd eksportu", f"Nie można zapisać pliku:\n{e}")
+            return
+        chosen = vault_export.vault_selection_summary(self._hospitals, skip, no_password)
+        QMessageBox.information(
+            self, "Eksport",
+            f"Vault zapisany do:\n{path}\n\n"
+            + (("Pominięte zgodnie z wyborem — " + ", ".join(chosen) + ".\n\n")
+               if chosen else "")
+            + ("Plik otwiera się hasłem podanym przy eksporcie." if password
+               else "Plik otwiera się hasłem głównym tego vaulta."))
 
     def _export_hospital(self, hospital=None):
         """One hospital to its own vault file, under its own password —
